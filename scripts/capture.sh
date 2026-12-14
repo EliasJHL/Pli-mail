@@ -13,6 +13,9 @@ rm -f "$captures/$name.png"
 # for the instant of the capture, after which it quits. It never stays in front.
 run() {
   capture=(-PliCapture "$name"); [[ $name == none ]] && capture=()
+  # Watchdog: a scene that hangs is killed rather than left running (and possibly in front).
+  ( sleep 120; pkill -f "$app/Contents/MacOS/Pli -PliScene $scene " && print "Check failed: $scene timed out" ) &
+  watchdog=$!
   "$app/Contents/MacOS/Pli" -PliScene "$scene" -PliAppearance "$appearance" "${capture[@]}" \
     -ApplePersistenceIgnoreState YES "${extra[@]}" 2>&1 | while IFS= read -r line; do
     case $line in
@@ -20,6 +23,7 @@ run() {
       Captur*|Verified*|Check*|Not\ run*|Menu\ bar*|Status*) print -r -- "$line" ;;
     esac
   done
+  kill $watchdog 2>/dev/null || true
 }
 # Retry a capture caught mid-animation (scaled) or while another app kept the front.
 for attempt in 1 2 3; do

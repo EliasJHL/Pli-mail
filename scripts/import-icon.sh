@@ -13,7 +13,7 @@ out=Pli/Resources/Assets.xcassets/AppIcon.appiconset
 images=()
 for pt in 16 32 128 256 512; do
   for scale in 1 2; do
-    px=$(( pt * scale )); name="icon_${pt}x${pt}$([[ $scale == 2 ]] && echo @2x).png"
+    px=$(( pt * scale )); suffix=""; if (( scale == 2 )); then suffix=@2x; fi; name="icon_${pt}x${pt}${suffix}.png"
     sips -s format png -z $px $px "$source_png" --out "$out/$name" >/dev/null
     images+=("{\"idiom\":\"mac\",\"size\":\"${pt}x${pt}\",\"scale\":\"${scale}x\",\"filename\":\"$name\"}")
   done
