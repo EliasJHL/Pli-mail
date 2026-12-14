@@ -63,6 +63,17 @@ public actor IMAPClient {
         try await refreshCapabilities()
     }
 
+    /// OAuth 2.0 sign-in (Gmail, Outlook) with SASL XOAUTH2. The token is never echoed in errors.
+    public func login(username: String, accessToken: String) async throws {
+        let token = Data("user=\(username)\u{1}auth=Bearer \(accessToken)\u{1}\u{1}".utf8).base64EncodedString()
+        do {
+            _ = try await run("AUTHENTICATE XOAUTH2 \(token)")
+        } catch TransportError.commandFailed(let reason) {
+            throw TransportError.authenticationFailed(reason)
+        }
+        try await refreshCapabilities()
+    }
+
     public func listMailboxes() async throws -> [DiscoveredMailbox] {
         try await run(#"LIST "" "*""#).compactMap { response in
             let values = response.values

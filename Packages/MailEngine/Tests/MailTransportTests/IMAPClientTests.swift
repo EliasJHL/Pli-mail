@@ -16,9 +16,13 @@ actor ScriptedServer: ByteStream {
         outgoing = Array("\(greeting)\r\n".utf8)
     }
 
+    private var lastTag = ""
+
     func send(_ data: Data) async throws {
         let line = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
-        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        // A bare "*" answers a challenge: it continues the last tagged command.
+        let parts = line == "*" ? [lastTag, "*"] : line.split(separator: " ", maxSplits: 1).map(String.init)
+        lastTag = parts[0]
         commands.append(parts[1])
         let verb = replies.keys.filter { parts[1].hasPrefix($0) }.max { $0.count < $1.count }
         let reply = verb.flatMap { replies[$0] } ?? "TAG BAD unknown"
@@ -49,6 +53,19 @@ let rawMessage = "Message-ID: <a@x>\r\nSubject: Hi\r\nFrom: Ada <ada@example.com
         try await client(server).login(username: "ada", password: "p\"w")
         let sent = await server.commands
         #expect(sent.contains("AUTHENTICATE PLAIN " + Data("\0ada\0p\"w".utf8).base64EncodedString()))
+    }
+
+    @Test func signsInWithAnOAuthTokenAndCancelsOnRejection() async throws {
+        let server = ScriptedServer(replies: ["AUTHENTICATE XOAUTH2": "TAG OK welcome"])
+        try await client(server).login(username: "ada@gmail.com", accessToken: "ya29.token")
+        let expected = Data("user=ada@gmail.com\u{1}auth=Bearer ya29.token\u{1}\u{1}".utf8).base64EncodedString()
+        #expect(await server.commands.contains("AUTHENTICATE XOAUTH2 \(expected)"))
+
+        // A rejected token comes back as a challenge; the client cancels and reports a sign-in failure.
+        let rejecting = ScriptedServer(replies: ["AUTHENTICATE XOAUTH2": "+ eyJzdGF0dXMiOiI0MDEifQ==", "*": "TAG NO Invalid credentials"])
+        await #expect(throws: TransportError.authenticationFailed("Invalid credentials")) {
+            try await client(rejecting).login(username: "ada@gmail.com", accessToken: "expired")
+        }
     }
 
     @Test func fallsBackToQuotedLogin() async throws {
