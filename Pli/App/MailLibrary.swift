@@ -36,11 +36,6 @@ final class MailLibrary {
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var bodies: [Message.ID: MessageBody] = [:]
     @ObservationIgnored private var knownIDs: Set<Message.ID>?
-    /// The Proton helper's local IMAP server, started on demand and stopped with Pli.
-    @ObservationIgnored private var protonServer: (process: ProtonBridgeProcess, port: UInt16, fingerprint: String)?
-
-    /// `pli-proton`, built from vendored hydroxide and embedded in the app.
-    static let protonHelper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/pli-proton")
     /// Called with messages that arrived while Pli was running.
     @ObservationIgnored var onNewMessages: ([Message]) -> Void = { _ in }
 
@@ -157,11 +152,10 @@ final class MailLibrary {
         guard !storedAccounts.values.contains(where: { $0.address == address }) else { throw SetupError.duplicate }
 
         let usernames = new.tokens == nil ? new.provider.usernames(address: address, entered: new.username) : [address]
-        let method = new.provider == .proton ? "proton" : new.tokens == nil ? "password" : "oauth2"
         var lastError: (any Error)?
         for username in usernames {
             do {
-                let client = try await connect(method: method, host: host, port: port)
+                let client = try await IMAPClient.connect(host: host, port: port)
                 do {
                     if let tokens = new.tokens {
                         try await client.login(username: username, accessToken: tokens.accessToken)
@@ -178,7 +172,7 @@ final class MailLibrary {
                     id: UUID().uuidString, name: new.name.isEmpty ? address : new.name, address: address,
                     provider: new.provider.mailProvider.rawValue, paletteIndex: storedAccounts.count % AccountPalette.colors.count,
                     monogram: String((new.name.isEmpty ? address : new.name).prefix(1)).uppercased(),
-                    imapHost: host, imapPort: Int(port), username: username, authMethod: method)
+                    imapHost: host, imapPort: Int(port), username: username, authMethod: new.tokens == nil ? "password" : "oauth2")
                 try credentials.save(try new.tokens.map(Self.encode) ?? new.password, for: account.id)
                 do {
                     try store.save(account)
@@ -199,9 +193,6 @@ final class MailLibrary {
 
     /// Forgets the account on this Mac: its mail, its folders and its Keychain item.
     func remove(_ id: Account.ID) {
-        if let account = storedAccounts[id], account.authMethod == "proton" {
-            Task { await ProtonBridge.logout(executable: Self.protonHelper, username: account.username) }
-        }
         try? store?.deleteAccount(id)
         try? credentials.delete(for: id)
         status[id] = nil
@@ -264,7 +255,7 @@ final class MailLibrary {
                 return true
             }
             let accessToken = account.authMethod == "oauth2" ? try await freshAccessToken(account, secret: secret) : nil
-            let client = try await connect(method: account.authMethod, host: account.imapHost, port: UInt16(account.imapPort))
+            let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
             do {
                 if let accessToken {
                     try await client.login(username: account.username, accessToken: accessToken)
@@ -302,18 +293,6 @@ final class MailLibrary {
         }
     #endif
 
-    /// Proton goes through the local helper, trusted only for the certificate it announced;
-    /// every other account connects with the system's normal validation.
-    private func connect(method: String, host: String, port: UInt16) async throws -> IMAPClient {
-        guard method == "proton" else { return try await IMAPClient.connect(host: host, port: port) }
-        if let server = protonServer, await server.process.isRunning {
-            return try await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: server.fingerprint)
-        }
-        let server = try await ProtonBridge.serve(executable: Self.protonHelper)
-        protonServer = server
-        return try await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: server.fingerprint)
-    }
-
     /// The stored access token, refreshed first if it is about to expire.
     private func freshAccessToken(_ account: StoredAccount, secret: String) async throws -> String {
         guard var tokens = try? JSONDecoder().decode(OAuthTokens.self, from: Data(secret.utf8)),
@@ -344,7 +323,7 @@ final class MailLibrary {
 
 /// Providers offered when adding an account, with what each one actually requires.
 enum AccountProvider: String, CaseIterable, Identifiable {
-    case iCloud, gmail, outlook, fastmail, proton, imap
+    case iCloud, gmail, outlook, fastmail, imap
 
     var id: String { rawValue }
 
@@ -354,7 +333,6 @@ enum AccountProvider: String, CaseIterable, Identifiable {
         case .gmail: "Gmail"
         case .outlook: "Outlook.com"
         case .fastmail: "Fastmail"
-        case .proton: "Proton Mail"
         case .imap: String(localized: "Other IMAP Account")
         }
     }
@@ -365,7 +343,6 @@ enum AccountProvider: String, CaseIterable, Identifiable {
         case .gmail: .gmail
         case .outlook: .outlook
         case .fastmail: .fastmail
-        case .proton: .proton
         case .imap: .imap
         }
     }
@@ -376,14 +353,11 @@ enum AccountProvider: String, CaseIterable, Identifiable {
         case .gmail: "imap.gmail.com"
         case .outlook: "outlook.office365.com"
         case .fastmail: "imap.fastmail.com"
-        // Proton has no IMAP server: Pli's embedded helper serves one on this Mac.
-        case .proton: "127.0.0.1"
         case .imap: nil
         }
     }
 
-    /// Proton's helper picks a free port each time it starts.
-    var defaultPort: Int { self == .proton ? 0 : 993 }
+    var defaultPort: Int { 993 }
 
     /// Sign-in through the provider's own page, when this build has a client ID for it.
     var oauth: OAuthConfiguration? { Self.oauth(for: mailProvider) }

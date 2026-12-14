@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import Network
 
@@ -22,26 +21,18 @@ public enum TransportError: Error, Equatable, Sendable {
 }
 
 /// Implicit TLS (port 993) with the system's certificate validation. There is deliberately
-/// no way to disable validation or to fall back to plaintext. The one exception is stricter,
-/// not looser: a bridge on this Mac (127.0.0.1) is trusted only for the exact certificate it
-/// announced, by SHA-256 fingerprint.
+/// no way to disable validation or to fall back to plaintext.
 public final class TLSStream: ByteStream, @unchecked Sendable {
     // @unchecked: NWConnection is thread-safe; its callbacks run on `queue`.
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "Pli.TLSStream")
 
-    public init(host: String, port: UInt16, pinnedSHA256: String? = nil) {
+    public init(host: String, port: UInt16) {
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = 20
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 60
-        let tls = NWProtocolTLS.Options()
-        if let pin = pinnedSHA256?.lowercased(), Self.isLoopback(host) {
-            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
-                complete(Self.leafFingerprint(sec_trust_copy_ref(trust).takeRetainedValue()) == pin)
-            }, DispatchQueue(label: "Pli.TLSStream.pin"))
-        }
-        let parameters = NWParameters(tls: tls, tcp: tcp)
+        let parameters = NWParameters(tls: NWProtocolTLS.Options(), tcp: tcp)
         connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 993, using: parameters)
     }
 
@@ -96,13 +87,6 @@ public final class TLSStream: ByteStream, @unchecked Sendable {
     }
 
     public func close() { connection.cancel() }
-
-    static func isLoopback(_ host: String) -> Bool { host == "127.0.0.1" || host == "::1" }
-
-    static func leafFingerprint(_ trust: SecTrust) -> String? {
-        guard let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first else { return nil }
-        return SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
-    }
 
     static func map(_ error: NWError) -> TransportError {
         if case .tls(let status) = error {

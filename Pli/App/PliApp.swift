@@ -11,10 +11,23 @@ struct PliApp: App {
     static func makeModel() -> AppModel {
         if isHostingTests { return AppModel(demo: true) }
         #if DEBUG
+            resetIfAsked()
             if let model = DemoDirector.makeModel() { return model }
         #endif
         return AppModel()
     }
+
+    #if DEBUG
+        /// `-PliResetOnLaunch YES`: starts as on a Mac that never ran Pli. Removes only Pli's own
+        /// data: preferences, local database and Pli's Keychain items.
+        private static func resetIfAsked() {
+            guard UserDefaults.standard.bool(forKey: "PliResetOnLaunch"), let domain = Bundle.main.bundleIdentifier else { return }
+            try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: Branding.name))
+            UserDefaults.standard.removePersistentDomain(forName: domain)
+            SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: domain + ".accounts"] as CFDictionary)
+            print("Reset: Pli starts as on first launch")
+        }
+    #endif
 
     var body: some Scene {
         Window(Branding.name, id: "main") {

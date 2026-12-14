@@ -4,7 +4,7 @@ import Foundation
 /// Plain `Sendable` values: the local database will be the source of truth.
 
 public enum MailProvider: String, Sendable, Hashable, CaseIterable {
-    case iCloud, gmail, fastmail, outlook, proton, imap
+    case iCloud, gmail, fastmail, outlook, imap
 
     public var displayName: String {
         switch self {
@@ -12,7 +12,6 @@ public enum MailProvider: String, Sendable, Hashable, CaseIterable {
         case .gmail: "Google"
         case .fastmail: "Fastmail"
         case .outlook: "Outlook"
-        case .proton: "Proton Mail"
         case .imap: "IMAP"
         }
     }

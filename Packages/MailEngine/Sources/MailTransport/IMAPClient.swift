@@ -19,10 +19,9 @@ public actor IMAPClient {
         self.timeout = timeout
     }
 
-    /// Opens a TLS connection and reads the server greeting. `pinnedSHA256` applies only to
-    /// 127.0.0.1, for the Proton bridge running on this Mac.
-    public static func connect(host: String, port: UInt16 = 993, pinnedSHA256: String? = nil) async throws -> IMAPClient {
-        let stream = TLSStream(host: host, port: port, pinnedSHA256: pinnedSHA256)
+    /// Opens a TLS connection and reads the server greeting.
+    public static func connect(host: String, port: UInt16 = 993) async throws -> IMAPClient {
+        let stream = TLSStream(host: host, port: port)
         try await stream.open()
         let client = IMAPClient(stream: stream)
         try await client.start()

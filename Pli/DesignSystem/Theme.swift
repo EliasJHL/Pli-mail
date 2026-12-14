@@ -214,7 +214,6 @@ extension MailProvider {
         case .gmail: "envelope.fill"
         case .fastmail: "bolt.fill"
         case .outlook: "tray.fill"
-        case .proton: "lock.fill"
         case .imap: "server.rack"
         }
     }
@@ -228,7 +227,6 @@ extension MailProvider {
         case .gmail: Color(light: 0xD8473B, dark: 0xEC6A5E)
         case .fastmail: Color(light: 0x2D6BCF, dark: 0x5288E0)
         case .outlook: Color(light: 0x0F6CBD, dark: 0x4C9BE0)
-        case .proton: Color(light: 0x6D4AFF, dark: 0x8C70FF)
         case .imap: Color(light: 0x6B7380, dark: 0x9AA2AE)
         }
     }
