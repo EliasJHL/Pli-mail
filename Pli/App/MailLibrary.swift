@@ -113,9 +113,13 @@ final class MailLibrary {
         var provider: AccountProvider
         var name: String
         var address: String
+        /// An app password, a Bridge password or a server password. Empty with OAuth.
         var password: String
         var host: String
+        var port: Int
         var username: String
+        /// Set when the provider's own sign-in page was used instead of a password.
+        var tokens: OAuthTokens?
     }
 
     enum SetupError: LocalizedError {
@@ -142,16 +146,22 @@ final class MailLibrary {
         guard let store else { throw SetupError.unavailable }
         let address = new.address.trimmingCharacters(in: .whitespaces).lowercased()
         let host = (new.provider.host ?? new.host).trimmingCharacters(in: .whitespaces)
-        guard address.contains("@"), !new.password.isEmpty, !host.isEmpty else { throw SetupError.incomplete }
+        guard address.contains("@"), new.tokens != nil || !new.password.isEmpty, !host.isEmpty,
+            let port = UInt16(exactly: new.port)
+        else { throw SetupError.incomplete }
         guard !storedAccounts.values.contains(where: { $0.address == address }) else { throw SetupError.duplicate }
 
-        let usernames = new.provider.usernames(address: address, entered: new.username)
+        let usernames = new.tokens == nil ? new.provider.usernames(address: address, entered: new.username) : [address]
         var lastError: (any Error)?
         for username in usernames {
             do {
-                let client = try await IMAPClient.connect(host: host, port: 993)
+                let client = try await IMAPClient.connect(host: host, port: port)
                 do {
-                    try await client.login(username: username, password: new.password)
+                    if let tokens = new.tokens {
+                        try await client.login(username: username, accessToken: tokens.accessToken)
+                    } else {
+                        try await client.login(username: username, password: new.password)
+                    }
                     _ = try await client.listMailboxes()
                     await client.logout()
                 } catch {
@@ -162,8 +172,8 @@ final class MailLibrary {
                     id: UUID().uuidString, name: new.name.isEmpty ? address : new.name, address: address,
                     provider: new.provider.mailProvider.rawValue, paletteIndex: storedAccounts.count % AccountPalette.colors.count,
                     monogram: String((new.name.isEmpty ? address : new.name).prefix(1)).uppercased(),
-                    imapHost: host, imapPort: 993, username: username, authMethod: "password")
-                try credentials.save(new.password, for: account.id)
+                    imapHost: host, imapPort: Int(port), username: username, authMethod: new.tokens == nil ? "password" : "oauth2")
+                try credentials.save(try new.tokens.map(Self.encode) ?? new.password, for: account.id)
                 do {
                     try store.save(account)
                 } catch {
@@ -240,13 +250,18 @@ final class MailLibrary {
         defer { running.remove(account.id) }
         status[account.id] = .syncing(nil)
         do {
-            guard let password = try credentials.secret(for: account.id) else {
+            guard let secret = try credentials.secret(for: account.id) else {
                 status[account.id] = .signInFailed
                 return true
             }
+            let accessToken = account.authMethod == "oauth2" ? try await freshAccessToken(account, secret: secret) : nil
             let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
             do {
-                try await client.login(username: account.username, password: password)
+                if let accessToken {
+                    try await client.login(username: account.username, accessToken: accessToken)
+                } else {
+                    try await client.login(username: account.username, password: secret)
+                }
                 try await MailSynchronizer.sync(accountId: account.id, store: store, server: client) { progress in
                     Task { @MainActor [weak self] in self?.status[account.id] = .syncing(progress) }
                 }
@@ -260,7 +275,7 @@ final class MailLibrary {
         } catch is CancellationError {
             status[account.id] = .idle
             return true
-        } catch TransportError.authenticationFailed {
+        } catch TransportError.authenticationFailed, OAuthError.reauthenticate {
             // Retrying a rejected password only risks locking the account.
             status[account.id] = .signInFailed
             return true
@@ -278,6 +293,22 @@ final class MailLibrary {
         }
     #endif
 
+    /// The stored access token, refreshed first if it is about to expire.
+    private func freshAccessToken(_ account: StoredAccount, secret: String) async throws -> String {
+        guard var tokens = try? JSONDecoder().decode(OAuthTokens.self, from: Data(secret.utf8)),
+            let config = AccountProvider.oauth(for: MailProvider(rawValue: account.provider))
+        else { throw OAuthError.reauthenticate }
+        if tokens.needsRefresh() {
+            tokens = try await OAuth.refresh(tokens, config: config)
+            try credentials.save(try Self.encode(tokens), for: account.id)
+        }
+        return tokens.accessToken
+    }
+
+    static func encode(_ tokens: OAuthTokens) throws -> String {
+        String(decoding: try JSONEncoder().encode(tokens), as: UTF8.self)
+    }
+
     static func describe(_ error: any Error) -> String {
         switch error as? TransportError {
         case .untrustedServer: String(localized: "The server's certificate isn't trusted.")
@@ -292,16 +323,17 @@ final class MailLibrary {
 
 /// Providers offered when adding an account, with what each one actually requires.
 enum AccountProvider: String, CaseIterable, Identifiable {
-    case iCloud, fastmail, gmail, outlook, imap
+    case iCloud, gmail, outlook, fastmail, proton, imap
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .iCloud: "iCloud Mail"
-        case .fastmail: "Fastmail"
         case .gmail: "Gmail"
         case .outlook: "Outlook.com"
+        case .fastmail: "Fastmail"
+        case .proton: "Proton Mail"
         case .imap: String(localized: "Other IMAP Account")
         }
     }
@@ -309,30 +341,51 @@ enum AccountProvider: String, CaseIterable, Identifiable {
     var mailProvider: MailProvider {
         switch self {
         case .iCloud: .iCloud
-        case .fastmail: .fastmail
         case .gmail: .gmail
-        case .outlook, .imap: .imap
+        case .outlook: .outlook
+        case .fastmail: .fastmail
+        case .proton: .proton
+        case .imap: .imap
         }
     }
 
     var host: String? {
         switch self {
         case .iCloud: "imap.mail.me.com"
-        case .fastmail: "imap.fastmail.com"
         case .gmail: "imap.gmail.com"
         case .outlook: "outlook.office365.com"
+        case .fastmail: "imap.fastmail.com"
+        // Proton has no public IMAP server: Proton Mail Bridge serves it on this Mac.
+        case .proton: "127.0.0.1"
         case .imap: nil
         }
     }
 
-    /// Google and Microsoft require OAuth sign-in for IMAP; Pli has no registered client yet.
-    var needsOAuth: Bool { self == .gmail || self == .outlook }
+    var defaultPort: Int { self == .proton ? 1143 : 993 }
 
-    /// Where the provider explains how to create the app password Pli needs.
-    var appPasswordHelp: URL? {
+    /// Sign-in through the provider's own page, when this build has a client ID for it.
+    var oauth: OAuthConfiguration? { Self.oauth(for: mailProvider) }
+
+    static func oauth(for provider: MailProvider?) -> OAuthConfiguration? {
+        let key = switch provider {
+        case .gmail: "PliGoogleClientID"
+        case .outlook: "PliMicrosoftClientID"
+        default: ""
+        }
+        guard let id = Bundle.main.object(forInfoDictionaryKey: key) as? String, !id.isEmpty else { return nil }
+        return provider == .gmail ? .google(clientID: id) : .microsoft(clientID: id)
+    }
+
+    /// Outlook.com accepts only OAuth; Gmail also takes an app password when 2-Step Verification is on.
+    var acceptsPassword: Bool { self != .outlook }
+
+    /// Where the provider explains how to create the password Pli needs.
+    var passwordHelp: URL? {
         switch self {
         case .iCloud: URL(string: "https://support.apple.com/102654")
+        case .gmail: URL(string: "https://support.google.com/accounts/answer/185833")
         case .fastmail: URL(string: "https://www.fastmail.help/hc/en-us/articles/360058752854")
+        case .proton: URL(string: "https://proton.me/support/comprehensive-guide-to-bridge-settings")
         default: nil
         }
     }

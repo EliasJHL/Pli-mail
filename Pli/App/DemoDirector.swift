@@ -105,7 +105,8 @@
             case .welcome:
                 check(model.showsWelcome, "first launch without accounts shows the welcome")
             case .setup, .setupForm:
-                model.setupProvider = scene == .setupForm ? .iCloud : nil
+                model.setupProvider = scene == .setupForm
+                    ? defaults.string(forKey: "PliSetupProvider").flatMap(AccountProvider.init(rawValue:)) ?? .iCloud : nil
                 model.perform(.addAccount)
                 try? await Task.sleep(for: .milliseconds(600))
             case .library, .librarySyncing, .libraryOffline, .librarySignIn, .libraryRetry:

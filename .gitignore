@@ -17,3 +17,4 @@ xcuserdata/
 
 # Local only
 Config/Signing.xcconfig
+Config/OAuth.xcconfig

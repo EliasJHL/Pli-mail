@@ -213,16 +213,22 @@ extension MailProvider {
         case .iCloud: "icloud.fill"
         case .gmail: "envelope.fill"
         case .fastmail: "bolt.fill"
+        case .outlook: "tray.fill"
+        case .proton: "lock.fill"
         case .imap: "server.rack"
         }
     }
 
-    // ponytail: generic glyphs, not provider trademarks; swap in licensed marks before release.
+    /// The provider's logo, used only to identify the account's provider. Generic IMAP has none.
+    var logo: NSImage? { NSImage(named: "provider-\(rawValue)") }
+
     var tint: Color {
         switch self {
         case .iCloud: Color(light: 0x3B8FF0, dark: 0x5AA5F5)
         case .gmail: Color(light: 0xD8473B, dark: 0xEC6A5E)
         case .fastmail: Color(light: 0x2D6BCF, dark: 0x5288E0)
+        case .outlook: Color(light: 0x0F6CBD, dark: 0x4C9BE0)
+        case .proton: Color(light: 0x6D4AFF, dark: 0x8C70FF)
         case .imap: Color(light: 0x6B7380, dark: 0x9AA2AE)
         }
     }

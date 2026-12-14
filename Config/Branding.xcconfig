@@ -8,3 +8,10 @@ PLI_BUNDLE_ID = app.pli.mac
 PLI_TEAM =
 PLI_SIGN_IDENTITY = -
 #include? "Signing.xcconfig"
+
+// OAuth client IDs (public, no secret). Set them in Config/OAuth.xcconfig (not tracked):
+//   PLI_GOOGLE_CLIENT_ID = <id>.apps.googleusercontent.com   (Google Cloud, iOS client type)
+//   PLI_MICROSOFT_CLIENT_ID = <application id>                  (Entra, mobile and desktop platform)
+PLI_GOOGLE_CLIENT_ID =
+PLI_MICROSOFT_CLIENT_ID =
+#include? "OAuth.xcconfig"

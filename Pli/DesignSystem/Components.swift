@@ -53,14 +53,39 @@ struct ProviderBadge: View {
             .fill(Color(nsColor: .windowBackgroundColor))
             .frame(width: size + 3, height: size + 3)
             .overlay {
-                Circle().fill(provider.tint.gradient).frame(width: size, height: size)
-                    .overlay {
-                        Image(systemName: provider.symbol)
-                            .font(.system(size: size * 0.52, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
+                if let logo = provider.logo {
+                    // The provider's own mark, on white so every logo keeps its colours in both appearances.
+                    Circle().fill(.white).frame(width: size, height: size)
+                        .overlay { Image(nsImage: logo).resizable().scaledToFit().frame(width: size * 0.64, height: size * 0.64) }
+                        .overlay { Circle().strokeBorder(.black.opacity(0.08), lineWidth: 0.5) }
+                } else {
+                    Circle().fill(provider.tint.gradient).frame(width: size, height: size)
+                        .overlay {
+                            Image(systemName: provider.symbol)
+                                .font(.system(size: size * 0.52, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                }
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// A provider's logo at full size, for lists where the provider is the subject.
+struct ProviderLogo: View {
+    let provider: MailProvider
+    var size: CGFloat = 24
+
+    var body: some View {
+        Group {
+            if let logo = provider.logo {
+                Image(nsImage: logo).resizable().scaledToFit().padding(size * 0.04)
+            } else {
+                ProviderBadge(provider: provider, size: size - 3)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

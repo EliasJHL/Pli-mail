@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- OAuth client IDs for Gmail and Outlook. Empty unless set in Config/OAuth.xcconfig. -->
+	<key>PliGoogleClientID</key>
+	<string>$(PLI_GOOGLE_CLIENT_ID)</string>
+	<key>PliMicrosoftClientID</key>
+	<string>$(PLI_MICROSOFT_CLIENT_ID)</string>
+</dict>
+</plist>
