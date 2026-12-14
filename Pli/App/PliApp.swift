@@ -2,11 +2,19 @@ import SwiftUI
 
 @main
 struct PliApp: App {
-    @State private var model = AppModel()
+    @State private var model = PliApp.makeModel()
     /// When Pli only hosts the unit tests, it opens no window and adds no menu bar item.
     @State private var showsMenuBarItem = !PliApp.isHostingTests
 
     static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    static func makeModel() -> AppModel {
+        if isHostingTests { return AppModel(demo: true) }
+        #if DEBUG
+            if let model = DemoDirector.makeModel() { return model }
+        #endif
+        return AppModel()
+    }
 
     var body: some Scene {
         Window(Branding.name, id: "main") {
@@ -71,6 +79,32 @@ struct MainWindow: View {
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
+        Group {
+            if let reason = model.library.openError, !model.isDemo {
+                LibraryErrorView(reason: reason)
+            } else if model.showsWelcome {
+                WelcomeView()
+                    .toolbar(removing: .title)
+                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            } else {
+                mail
+            }
+        }
+        .frame(minWidth: 1040, minHeight: 620)
+        .sheet(isPresented: Binding(get: { model.isAccountSetupOpen && !model.showsWelcome }, set: { model.isAccountSetupOpen = $0 })) {
+            AccountSetupView(start: model.setupProvider) { model.isAccountSetupOpen = false }
+        }
+        .onAppear {
+            model.openWindow = openWindow
+            model.undoManager = undoManager
+        }
+        .onChange(of: undoManager) { model.undoManager = undoManager }
+        #if DEBUG
+            .task { await DemoDirector.run(model) }
+        #endif
+    }
+
+    private var mail: some View {
         NavigationSplitView {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 212, ideal: 240, max: 300)
@@ -90,14 +124,5 @@ struct MainWindow: View {
                     .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
             }
         }
-        .frame(minWidth: 1040, minHeight: 620)
-        .onAppear {
-            model.openWindow = openWindow
-            model.undoManager = undoManager
-        }
-        .onChange(of: undoManager) { model.undoManager = undoManager }
-        #if DEBUG
-            .task { await DemoDirector.run(model) }
-        #endif
     }
 }

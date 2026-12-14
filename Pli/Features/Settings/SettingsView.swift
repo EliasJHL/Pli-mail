@@ -4,7 +4,9 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
-            Tab("Notch", systemImage: "rectangle.topthird.inset.filled") { NotchSettings() }
+            Tab("Accounts", systemImage: "at") { AccountsSettings() }
+            Tab("Notifications", systemImage: "bell.badge") { NotchSettings() }
+            Tab("Accessibility", systemImage: "accessibility") { AccessibilityPreferences() }
             Tab("Intelligence", systemImage: "sparkles") { IntelligenceSettings() }
         }
         .frame(width: 520)
@@ -32,9 +34,13 @@ private struct GeneralSettings: View {
 private struct NotchSettings: View {
     @AppStorage(NotchPreferences.enabledKey) private var enabled = true
     @AppStorage(NotchPreferences.dismissKey) private var dismissAfter = NotchPreferences.defaultDismiss
+    @AppStorage(MenuBarLabel.showsUnreadKey) private var showsUnread = false
 
     var body: some View {
         Form {
+            Section("Menu Bar") {
+                Toggle("Show unread count", isOn: $showsUnread)
+            }
             Section {
                 Toggle("Show sign-in codes from the notch", isOn: $enabled)
                 Picker("Hide after", selection: $dismissAfter) {
@@ -50,6 +56,27 @@ private struct NotchSettings: View {
             Section {
                 Button("Show a Test Code") { NotchController.shared.present(DemoMailbox.simulatedCodeAlert) }
                     .disabled(!enabled)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Pli's own settings can only add to the system's accessibility settings, never turn them off.
+private struct AccessibilityPreferences: View {
+    @AppStorage(AccessibilitySettings.reduceMotionKey) private var reduceMotion = false
+    @AppStorage(AccessibilitySettings.reduceTransparencyKey) private var solidPanels = false
+    @AppStorage(AccessibilitySettings.increaseContrastKey) private var outlinedPanels = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Reduce motion", isOn: $reduceMotion)
+                Toggle("Solid panels", isOn: $solidPanels)
+                Toggle("Outline panels", isOn: $outlinedPanels)
+            } footer: {
+                Text("These apply in \(Branding.name) even when they're off in System Settings. When they're on in System Settings, they always apply.")
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

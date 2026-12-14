@@ -67,20 +67,20 @@ import Testing
 
 @Suite struct ReaderAndListTests {
     @Test func listPreviewNeverRepeatsTheCode() {
-        let model = AppModel()
+        let model = AppModel(demo: true)
         let code = model.message("harbor-code")
         #expect(code?.verificationCode?.value == "482913")
         #expect(code?.previewWithoutCode.contains("482913") == false)
     }
 
     @Test func onlyHTMLMessagesClaimBlockedContent() {
-        let model = AppModel()
+        let model = AppModel(demo: true)
         #expect(model.message("papertrail-82")?.remoteResources.count == 2)
         #expect(model.message("keystone-receipt")?.remoteResources.isEmpty == true)
     }
 
     @Test func labelsToggleAndUndoable() {
-        let model = AppModel()
+        let model = AppModel(demo: true)
         model.toggleLabel("Family", on: "maya-launch")
         #expect(model.message("maya-launch")?.labels.contains("Family") == true)
         model.toggleLabel("Family", on: "maya-launch")
@@ -104,5 +104,21 @@ import Testing
         var result = ""
         for try await partial in DemoLanguageModel().respond(to: .proofread(DemoContent.draftWithTypos)) { result = partial }
         #expect(result == DemoContent.proofread)
+    }
+}
+
+@MainActor
+@Suite struct LibraryModeTests {
+    @Test func realAccountsAreReadOnlyAndNeverMixWithTheDemo() {
+        let model = AppModel(demo: false, library: MailLibrary(inMemory: true, autoSync: false))
+        #expect(model.showsWelcome)
+        #expect(model.messages.isEmpty)
+        #expect(!model.canModify)
+        #expect(!model.canPerform(.getMail))
+
+        model.setDemo(true)
+        #expect(!model.showsWelcome)
+        #expect(model.messages.count == DemoMailbox.messages(now: .now).count)
+        #expect(model.library.messages.isEmpty)
     }
 }

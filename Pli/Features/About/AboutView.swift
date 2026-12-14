@@ -10,7 +10,7 @@ struct AboutView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Image(nsImage: NSApp.applicationIconImage)
+            Image(nsImage: Brand.appIcon)
                 .resizable()
                 .frame(width: 112, height: 112)
                 .shadow(color: Brand.deepBlue.opacity(0.25), radius: 14, y: 8)
@@ -26,7 +26,7 @@ struct AboutView: View {
                 .font(Typography.caption.monospacedDigit())
                 .foregroundStyle(.tertiary)
                 .padding(.top, Space.l)
-            Label("Development build · demo data only", systemImage: "flask")
+            Label("Development build · read-only mail", systemImage: "flask")
                 .labelStyle(CompactLabelStyle())
                 .font(Typography.caption)
                 .foregroundStyle(.secondary)

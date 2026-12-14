@@ -8,11 +8,12 @@ enum AppCommand: String, CaseIterable, Identifiable {
     case archive, delete, junk, toggleUnread, toggleFlag
     case summarize, translate, copyCode
     case commandPalette, assistant, search, goToInbox
+    case getMail, addAccount, toggleDemo
     case simulateCode, componentGallery
 
     var id: String { rawValue }
 
-    enum Group { case compose, message, intelligence, view, demo }
+    enum Group { case compose, message, intelligence, view, mailbox, demo }
 
     var group: Group {
         switch self {
@@ -20,6 +21,7 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .archive, .delete, .junk, .toggleUnread, .toggleFlag, .copyCode: .message
         case .summarize, .translate: .intelligence
         case .commandPalette, .assistant, .search, .goToInbox: .view
+        case .getMail, .addAccount, .toggleDemo: .mailbox
         case .simulateCode, .componentGallery: .demo
         }
     }
@@ -42,6 +44,9 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .assistant: String(localized: "Pli Intelligence")
         case .search: String(localized: "Search Messages")
         case .goToInbox: String(localized: "Go to Inbox")
+        case .getMail: String(localized: "Get New Mail")
+        case .addAccount: String(localized: "Add Account…")
+        case .toggleDemo: String(localized: "Explore Demo Mailbox")
         case .simulateCode: String(localized: "Simulate Incoming Code")
         case .componentGallery: String(localized: "Component Gallery")
         }
@@ -65,6 +70,9 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .assistant: "sparkles"
         case .search: "magnifyingglass"
         case .goToInbox: "tray"
+        case .getMail: "arrow.clockwise"
+        case .addAccount: "person.crop.circle.badge.plus"
+        case .toggleDemo: "flask"
         case .simulateCode: "rectangle.topthird.inset.filled"
         case .componentGallery: "square.grid.2x2"
         }
@@ -88,6 +96,8 @@ enum AppCommand: String, CaseIterable, Identifiable {
         case .assistant: KeyboardShortcut("j")
         case .search: KeyboardShortcut("f")
         case .goToInbox: KeyboardShortcut("1")
+        case .getMail: KeyboardShortcut("n", modifiers: [.command, .shift])
+        case .addAccount, .toggleDemo: nil
         case .simulateCode: KeyboardShortcut("c", modifiers: [.command, .control, .option])
         case .componentGallery: KeyboardShortcut("g", modifiers: [.command, .option])
         }
@@ -113,8 +123,11 @@ enum AppCommand: String, CaseIterable, Identifiable {
 extension AppModel {
     func canPerform(_ command: AppCommand) -> Bool {
         switch command {
-        case .reply, .replyAll, .forward, .archive, .delete, .junk, .toggleUnread, .toggleFlag:
-            selectedMessage != nil
+        case .reply, .replyAll, .forward: selectedMessage != nil
+        // Real accounts are read-only until changes to server mail are approved.
+        case .archive, .delete, .junk, .toggleUnread, .toggleFlag: selectedMessage != nil && canModify
+        case .getMail: !isDemo && !library.accounts.isEmpty
+        case .addAccount: library.store != nil
         case .summarize: selectedMessage.map(hasSummary) ?? false
         case .translate: selectedMessage.map { DemoContent.translations[$0.id] != nil } ?? false
         case .copyCode: selectedMessage?.verificationCode != nil
@@ -128,6 +141,7 @@ extension AppModel {
         case .toggleFlag where selectedMessage?.isFlagged == true: String(localized: "Unflag")
         case .translate where selectedMessage.map { translatedMessageIDs.contains($0.id) } == true:
             String(localized: "Show Original")
+        case .toggleDemo where isDemo: String(localized: "Leave Demo Mailbox")
         default: command.title
         }
     }
@@ -158,6 +172,9 @@ extension AppModel {
         case .assistant: withAnimation(.snappy) { isAssistantOpen.toggle() }
         case .search: searchFocusRequest += 1
         case .goToInbox: sidebarSelection = .mailbox(.inbox)
+        case .getMail: library.syncNow()
+        case .addAccount: isAccountSetupOpen = true
+        case .toggleDemo: setDemo(!isDemo)
         case .simulateCode: NotchController.shared.present(DemoMailbox.simulatedCodeAlert)
         case .componentGallery: openWindow?(id: "gallery")
         }
@@ -173,6 +190,11 @@ struct PliCommands: Commands {
             Button("About \(Branding.name)") { model.openWindow?(id: "about") }
         }
         CommandGroup(replacing: .newItem) { button(.newMessage) }
+        CommandGroup(after: .newItem) {
+            Divider()
+            button(.getMail)
+            button(.addAccount)
+        }
         CommandGroup(after: .sidebar) {
             button(.commandPalette)
             button(.assistant)
@@ -190,6 +212,8 @@ struct PliCommands: Commands {
         }
         CommandMenu("Go") { button(.goToInbox) }
         CommandMenu("Demo") {
+            button(.toggleDemo)
+            Divider()
             button(.simulateCode)
             button(.componentGallery)
         }

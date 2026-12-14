@@ -1,0 +1,348 @@
+import Foundation
+import MailEngine
+import MailStore
+import MailSync
+import MailTransport
+import Network
+import SwiftUI
+
+/// Real accounts: the local database the interface reads, and the synchronization that fills it.
+/// Never touches the demo mailbox, which lives only in memory.
+@Observable
+final class MailLibrary {
+    enum SyncStatus: Equatable {
+        case idle
+        case syncing(SyncProgress?)
+        case upToDate(Date)
+        case offline
+        case signInFailed
+        case failed(String, retryAt: Date)
+    }
+
+    private(set) var accounts: [Account] = []
+    private(set) var messages: [Message] = []
+    private(set) var status: [Account.ID: SyncStatus] = [:]
+    private(set) var isOnline = true
+    /// Set when the database cannot be opened; the interface shows it instead of mail.
+    private(set) var openError: String?
+
+    @ObservationIgnored let store: MailStore?
+    @ObservationIgnored private let credentials = CredentialStore(service: (Bundle.main.bundleIdentifier ?? "app.pli.mac") + ".accounts")
+    @ObservationIgnored private var observation: AnyObject?
+    @ObservationIgnored private var storedAccounts: [Account.ID: StoredAccount] = [:]
+    @ObservationIgnored private var schedule: Task<Void, Never>?
+    @ObservationIgnored private var running: Set<Account.ID> = []
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private let monitor = NWPathMonitor()
+    @ObservationIgnored private var bodies: [Message.ID: MessageBody] = [:]
+    @ObservationIgnored private var knownIDs: Set<Message.ID>?
+    /// Called with messages that arrived while Pli was running.
+    @ObservationIgnored var onNewMessages: ([Message]) -> Void = { _ in }
+
+    static let refreshInterval: Duration = .seconds(5 * 60)
+
+    var isSyncing: Bool {
+        status.values.contains { if case .syncing = $0 { true } else { false } }
+    }
+
+    var lastUpdated: Date? {
+        status.values.compactMap { if case .upToDate(let date) = $0 { date } else { nil } }.max()
+    }
+
+    @ObservationIgnored private let autoSync: Bool
+
+    /// `autoSync: false` keeps the library offline-only: no network, no schedule (review and tests).
+    init(inMemory: Bool = false, autoSync: Bool = true) {
+        self.autoSync = autoSync
+        do {
+            store = inMemory
+                ? try MailStore.inMemory()
+                : try MailStore.onDisk(at: URL.applicationSupportDirectory.appending(path: "\(Branding.name)/Mail.sqlite"))
+        } catch {
+            store = nil
+            openError = error.localizedDescription
+        }
+    }
+
+    /// Starts observing the database, the network and the refresh schedule.
+    func start() {
+        guard let store, observation == nil else { return }
+        observation = store.observe(
+            onError: { [weak self] in self?.openError = $0.localizedDescription },
+            onChange: { [weak self] in self?.apply($0) })
+        guard autoSync else { return }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in self?.networkChanged(online: online) }
+        }
+        monitor.start(queue: .main)
+        scheduleSync(after: .zero)
+    }
+
+    private func apply(_ snapshot: LibrarySnapshot) {
+        storedAccounts = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0) })
+        accounts = snapshot.accounts.map {
+            Account(id: $0.id, name: $0.name, address: $0.address, provider: MailProvider(rawValue: $0.provider) ?? .imap,
+                    paletteIndex: $0.paletteIndex, monogram: $0.monogram)
+        }
+        messages = snapshot.messages
+        let ids = Set(snapshot.messages.map(\.id))
+        if let knownIDs {
+            let arrived = snapshot.messages.filter { !knownIDs.contains($0.id) }
+            if !arrived.isEmpty { onNewMessages(arrived) }
+        }
+        knownIDs = ids
+    }
+
+    /// The message with its full body, loaded on demand for the reader.
+    func hydrated(_ message: Message) -> Message {
+        guard let id = StoredMessage.storeID(message.id), let store else { return message }
+        var full = message
+        if let cached = bodies[message.id] {
+            full.body = cached
+        } else if let body = try? store.body(messageId: id) {
+            bodies[message.id] = body
+            full.body = body
+        }
+        return full
+    }
+
+    // MARK: Accounts
+
+    struct NewAccount {
+        var provider: AccountProvider
+        var name: String
+        var address: String
+        var password: String
+        var host: String
+        var username: String
+    }
+
+    enum SetupError: LocalizedError {
+        case incomplete
+        case duplicate
+        case signIn(String)
+        case connection(String)
+        case unavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .incomplete: String(localized: "Fill in every field.")
+            case .duplicate: String(localized: "This account is already added.")
+            case .signIn(let reason): String(localized: "Sign-in failed. \(reason)")
+            case .connection(let reason): String(localized: "Couldn't connect. \(reason)")
+            case .unavailable: String(localized: "The mail database is unavailable.")
+            }
+        }
+    }
+
+    /// Signs in once to check the credentials, then saves the account and starts syncing.
+    /// Read-only: nothing on the server changes.
+    func add(_ new: NewAccount) async throws {
+        guard let store else { throw SetupError.unavailable }
+        let address = new.address.trimmingCharacters(in: .whitespaces).lowercased()
+        let host = (new.provider.host ?? new.host).trimmingCharacters(in: .whitespaces)
+        guard address.contains("@"), !new.password.isEmpty, !host.isEmpty else { throw SetupError.incomplete }
+        guard !storedAccounts.values.contains(where: { $0.address == address }) else { throw SetupError.duplicate }
+
+        let usernames = new.provider.usernames(address: address, entered: new.username)
+        var lastError: (any Error)?
+        for username in usernames {
+            do {
+                let client = try await IMAPClient.connect(host: host, port: 993)
+                do {
+                    try await client.login(username: username, password: new.password)
+                    _ = try await client.listMailboxes()
+                    await client.logout()
+                } catch {
+                    await client.logout()
+                    throw error
+                }
+                let account = StoredAccount(
+                    id: UUID().uuidString, name: new.name.isEmpty ? address : new.name, address: address,
+                    provider: new.provider.mailProvider.rawValue, paletteIndex: storedAccounts.count % AccountPalette.colors.count,
+                    monogram: String((new.name.isEmpty ? address : new.name).prefix(1)).uppercased(),
+                    imapHost: host, imapPort: 993, username: username, authMethod: "password")
+                try credentials.save(new.password, for: account.id)
+                do {
+                    try store.save(account)
+                } catch {
+                    try? credentials.delete(for: account.id)
+                    throw error
+                }
+                if autoSync { scheduleSync(after: .zero) }
+                return
+            } catch TransportError.authenticationFailed(let reason) {
+                lastError = SetupError.signIn(reason)
+            } catch let error as TransportError {
+                throw SetupError.connection(Self.describe(error))
+            }
+        }
+        throw lastError ?? SetupError.incomplete
+    }
+
+    /// Forgets the account on this Mac: its mail, its folders and its Keychain item.
+    func remove(_ id: Account.ID) {
+        try? store?.deleteAccount(id)
+        try? credentials.delete(for: id)
+        status[id] = nil
+    }
+
+    // MARK: Synchronization
+
+    func syncNow() { scheduleSync(after: .zero) }
+
+    private func networkChanged(online: Bool) {
+        let regained = online && !isOnline
+        isOnline = online
+        if !online {
+            for id in storedAccounts.keys where !running.contains(id) { status[id] = .offline }
+        } else if regained {
+            failures = 0
+            scheduleSync(after: .zero)
+        }
+    }
+
+    private func scheduleSync(after delay: Duration) {
+        schedule?.cancel()
+        schedule = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            await self.syncAll()
+        }
+    }
+
+    private func syncAll() async {
+        guard isOnline else {
+            for id in storedAccounts.keys { status[id] = .offline }
+            return scheduleSync(after: Self.refreshInterval)
+        }
+        var failed = false
+        await withTaskGroup(of: Bool.self) { group in
+            for account in storedAccounts.values where !running.contains(account.id) {
+                group.addTask { await self.sync(account) }
+            }
+            for await ok in group where !ok { failed = true }
+        }
+        failures = failed ? failures + 1 : 0
+        // Retry sooner after a failure, backing off up to the normal interval.
+        let delay: Duration = failed ? min(.seconds(30 * (1 << min(failures - 1, 4))), Self.refreshInterval) : Self.refreshInterval
+        for (id, state) in status {
+            if case .failed(let reason, _) = state { status[id] = .failed(reason, retryAt: .now + TimeInterval(delay.components.seconds)) }
+        }
+        scheduleSync(after: delay)
+    }
+
+    /// One pass for one account. Returns false when it should be retried.
+    private func sync(_ account: StoredAccount) async -> Bool {
+        guard let store else { return false }
+        running.insert(account.id)
+        defer { running.remove(account.id) }
+        status[account.id] = .syncing(nil)
+        do {
+            guard let password = try credentials.secret(for: account.id) else {
+                status[account.id] = .signInFailed
+                return true
+            }
+            let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
+            do {
+                try await client.login(username: account.username, password: password)
+                try await MailSynchronizer.sync(accountId: account.id, store: store, server: client) { progress in
+                    Task { @MainActor [weak self] in self?.status[account.id] = .syncing(progress) }
+                }
+                await client.logout()
+            } catch {
+                await client.logout()
+                throw error
+            }
+            status[account.id] = .upToDate(.now)
+            return true
+        } catch is CancellationError {
+            status[account.id] = .idle
+            return true
+        } catch TransportError.authenticationFailed {
+            // Retrying a rejected password only risks locking the account.
+            status[account.id] = .signInFailed
+            return true
+        } catch {
+            status[account.id] = isOnline ? .failed(Self.describe(error), retryAt: .now) : .offline
+            return false
+        }
+    }
+
+    #if DEBUG
+        /// Review only: shows a synchronization state without a server.
+        func reviewSet(_ state: SyncStatus, for id: Account.ID, online: Bool = true) {
+            status[id] = state
+            isOnline = online
+        }
+    #endif
+
+    static func describe(_ error: any Error) -> String {
+        switch error as? TransportError {
+        case .untrustedServer: String(localized: "The server's certificate isn't trusted.")
+        case .timedOut: String(localized: "The server stopped responding.")
+        case .closed: String(localized: "The server closed the connection.")
+        case .connectionFailed(let reason): reason
+        case .authenticationFailed(let reason), .commandFailed(let reason), .protocolError(let reason): reason
+        case nil: error.localizedDescription
+        }
+    }
+}
+
+/// Providers offered when adding an account, with what each one actually requires.
+enum AccountProvider: String, CaseIterable, Identifiable {
+    case iCloud, fastmail, gmail, outlook, imap
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .iCloud: "iCloud Mail"
+        case .fastmail: "Fastmail"
+        case .gmail: "Gmail"
+        case .outlook: "Outlook.com"
+        case .imap: String(localized: "Other IMAP Account")
+        }
+    }
+
+    var mailProvider: MailProvider {
+        switch self {
+        case .iCloud: .iCloud
+        case .fastmail: .fastmail
+        case .gmail: .gmail
+        case .outlook, .imap: .imap
+        }
+    }
+
+    var host: String? {
+        switch self {
+        case .iCloud: "imap.mail.me.com"
+        case .fastmail: "imap.fastmail.com"
+        case .gmail: "imap.gmail.com"
+        case .outlook: "outlook.office365.com"
+        case .imap: nil
+        }
+    }
+
+    /// Google and Microsoft require OAuth sign-in for IMAP; Pli has no registered client yet.
+    var needsOAuth: Bool { self == .gmail || self == .outlook }
+
+    /// Where the provider explains how to create the app password Pli needs.
+    var appPasswordHelp: URL? {
+        switch self {
+        case .iCloud: URL(string: "https://support.apple.com/102654")
+        case .fastmail: URL(string: "https://www.fastmail.help/hc/en-us/articles/360058752854")
+        default: nil
+        }
+    }
+
+    /// iCloud usually wants the name before the @, sometimes the full address.
+    func usernames(address: String, entered: String) -> [String] {
+        switch self {
+        case .iCloud: [String(address.prefix { $0 != "@" }), address]
+        case .imap: [entered.isEmpty ? address : entered]
+        default: [address]
+        }
+    }
+}

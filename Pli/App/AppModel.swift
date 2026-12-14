@@ -48,13 +48,28 @@ struct MessageSection: Identifiable {
     var messages: [Message]
 }
 
-/// The state shared by every window. Demo data today; the local database replaces `messages` in phase 2.
+/// The state shared by every window. Real accounts come from the local database through
+/// `library`; the demo mailbox lives only in memory and never mixes with them.
 @Observable
 final class AppModel {
-    let accounts = DemoMailbox.accounts
-    let labels = DemoMailbox.labels
-    private(set) var messages: [Message]
+    static let demoKey = "demo.enabled"
+
+    let library: MailLibrary
+    /// Showing the fictional demo mailbox instead of real accounts.
+    private(set) var isDemo: Bool
+    private var demoMessages: [Message]
     let ai = AIService()
+    var isAccountSetupOpen = false
+    /// Opens the setup sheet on this provider's form rather than the list.
+    var setupProvider: AccountProvider?
+
+    var accounts: [Account] { isDemo ? DemoMailbox.accounts : library.accounts }
+    var labels: [String] { isDemo ? DemoMailbox.labels : [] }
+    var messages: [Message] { isDemo ? demoMessages : library.messages }
+    /// Real mail is read-only: nothing may change on the server yet.
+    var canModify: Bool { isDemo }
+    /// No account and no demo: the first-launch welcome.
+    var showsWelcome: Bool { !isDemo && library.accounts.isEmpty && library.openError == nil }
 
     var selectedAccountID: Account.ID?
     var sidebarSelection: SidebarItem? = .mailbox(.inbox) {
@@ -88,8 +103,32 @@ final class AppModel {
     var undoManager: UndoManager?
     var openWindow: OpenWindowAction?
 
-    init(now: Date = .now) {
-        messages = DemoMailbox.messages(now: now)
+    /// `demo` defaults to the saved choice; tests and review scenes force it.
+    init(now: Date = .now, demo: Bool? = nil, library: MailLibrary? = nil) {
+        demoMessages = DemoMailbox.messages(now: now)
+        isDemo = demo ?? UserDefaults.standard.bool(forKey: Self.demoKey)
+        self.library = library ?? MailLibrary(inMemory: PliApp.isHostingTests)
+        self.library.onNewMessages = { [weak self] in self?.announce($0) }
+        self.library.start()
+    }
+
+    func setDemo(_ demo: Bool) {
+        guard demo != isDemo else { return }
+        selectedMessageID = nil
+        selectedAccountID = nil
+        sidebarSelection = .mailbox(.inbox)
+        isDemo = demo
+        // Tests run inside the app: they must never change the user's saved choice.
+        if !PliApp.isHostingTests { UserDefaults.standard.set(demo, forKey: Self.demoKey) }
+    }
+
+    /// New sign-in codes from real mail go to the notch, if the user wants them there.
+    private func announce(_ arrived: [Message]) {
+        guard !isDemo, UserDefaults.standard.object(forKey: NotchPreferences.enabledKey) as? Bool ?? true else { return }
+        for message in arrived where message.mailbox == .inbox {
+            guard let code = message.activeCode(), let account = account(message.accountID) else { continue }
+            NotchController.shared.present(CodeAlert(sender: message.sender, account: account, code: code))
+        }
     }
 
     // MARK: - Lookup
@@ -97,8 +136,8 @@ final class AppModel {
     func account(_ id: Account.ID) -> Account? { accounts.first { $0.id == id } }
 
     func message(_ id: Message.ID?) -> Message? {
-        guard let id else { return nil }
-        return messages.first { $0.id == id }
+        guard let id, let message = messages.first(where: { $0.id == id }) else { return nil }
+        return isDemo ? message : library.hydrated(message)
     }
 
     var selectedMessage: Message? { message(selectedMessageID) }
@@ -185,45 +224,46 @@ final class AppModel {
     var listSubtitle: String {
         let unread = visibleMessages.filter(\.isUnread).count
         let scopeText = isUnifiedView
-            ? String(localized: "\(accounts.count) accounts") : (selectedAccount?.address ?? "")
+            ? (accounts.count == 1 ? String(localized: "1 account") : String(localized: "\(accounts.count) accounts"))
+            : (selectedAccount?.address ?? "")
         return unread > 0 ? "\(scopeText) · " + String(localized: "\(unread) unread") : scopeText
     }
 
     // MARK: - Actions (undoable where they change mail)
 
     func markRead(_ id: Message.ID) {
-        guard let index = messages.firstIndex(where: { $0.id == id }), messages[index].isUnread else { return }
-        messages[index].isUnread = false
+        guard canModify, let index = demoMessages.firstIndex(where: { $0.id == id }), demoMessages[index].isUnread else { return }
+        demoMessages[index].isUnread = false
     }
 
     func setUnread(_ id: Message.ID, _ unread: Bool) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        let previous = messages[index].isUnread
-        messages[index].isUnread = unread
+        guard canModify, let index = demoMessages.firstIndex(where: { $0.id == id }) else { return }
+        let previous = demoMessages[index].isUnread
+        demoMessages[index].isUnread = unread
         registerUndo(unread ? "Mark as Unread" : "Mark as Read") { $0.setUnread(id, previous) }
     }
 
     func toggleFlag(_ id: Message.ID) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        messages[index].isFlagged.toggle()
+        guard canModify, let index = demoMessages.firstIndex(where: { $0.id == id }) else { return }
+        demoMessages[index].isFlagged.toggle()
         registerUndo("Flag") { $0.toggleFlag(id) }
     }
 
     func toggleLabel(_ label: String, on id: Message.ID) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        if let at = messages[index].labels.firstIndex(of: label) {
-            messages[index].labels.remove(at: at)
+        guard canModify, let index = demoMessages.firstIndex(where: { $0.id == id }) else { return }
+        if let at = demoMessages[index].labels.firstIndex(of: label) {
+            demoMessages[index].labels.remove(at: at)
         } else {
-            messages[index].labels.append(label)
+            demoMessages[index].labels.append(label)
         }
         registerUndo(String(localized: "Label")) { $0.toggleLabel(label, on: id) }
     }
 
     func move(_ id: Message.ID, to mailbox: Mailbox) {
-        guard let index = messages.firstIndex(where: { $0.id == id }), messages[index].mailbox != mailbox else { return }
-        let previous = messages[index].mailbox
+        guard canModify, let index = demoMessages.firstIndex(where: { $0.id == id }), demoMessages[index].mailbox != mailbox else { return }
+        let previous = demoMessages[index].mailbox
         if selectedMessageID == id { selectedMessageID = neighbour(of: id) }
-        withAnimation(.snappy) { messages[index].mailbox = mailbox }
+        withAnimation(.snappy) { demoMessages[index].mailbox = mailbox }
         registerUndo(String(localized: "Move to \(mailbox.title)")) { model in
             model.move(id, to: previous)
             model.selectedMessageID = id

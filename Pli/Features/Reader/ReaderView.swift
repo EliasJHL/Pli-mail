@@ -139,6 +139,7 @@ private struct ReaderHeader: View {
                             .foregroundStyle(message.isFlagged ? Color.orange : Color.secondary)
                     }
                     .help(message.isFlagged ? "Unflag" : "Flag")
+                    .disabled(!model.canModify)
                     Menu {
                         MessageContextMenu(message: message)
                     } label: {
@@ -192,7 +193,7 @@ private struct ContextStrip: View {
                           systemImage: "translate")
                 }
             }
-            if message.hasUnsubscribe {
+            if message.hasUnsubscribe, model.canModify {
                 Button { showsUnsubscribe.toggle() } label: {
                     Label(unsubscribed ? String(localized: "Unsubscribed") : String(localized: "Unsubscribe"),
                           systemImage: unsubscribed ? "checkmark" : "bell.slash")
@@ -519,7 +520,7 @@ private struct ReaderToolbar: ToolbarContent {
             }
             .menuIndicator(.hidden)
             .help("Move To")
-            .disabled(model.selectedMessage == nil)
+            .disabled(model.selectedMessage == nil || !model.canModify)
             Menu {
                 ForEach(model.labels, id: \.self) { label in
                     Toggle(label, isOn: Binding(
@@ -531,7 +532,7 @@ private struct ReaderToolbar: ToolbarContent {
             }
             .menuIndicator(.hidden)
             .help("Label")
-            .disabled(model.selectedMessage == nil)
+            .disabled(model.selectedMessage == nil || !model.canModify)
             Menu {
                 Button("Later Today", systemImage: "clock") { snooze() }
                 Button("Tomorrow", systemImage: "sunrise") { snooze() }
@@ -542,7 +543,7 @@ private struct ReaderToolbar: ToolbarContent {
             }
             .menuIndicator(.hidden)
             .help("Snooze")
-            .disabled(model.selectedMessage == nil)
+            .disabled(model.selectedMessage == nil || !model.canModify)
         }
         ToolbarSpacer(.fixed)
         ToolbarItemGroup {

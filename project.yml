@@ -22,6 +22,13 @@ targets:
       - path: Pli
     dependencies:
       - package: MailEngine
+        product: MailEngine
+      - package: MailEngine
+        product: MailStore
+      - package: MailEngine
+        product: MailTransport
+      - package: MailEngine
+        product: MailSync
     settings:
       base:
         PRODUCT_NAME: $(PLI_PRODUCT_NAME)

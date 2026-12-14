@@ -17,6 +17,9 @@ scenes=(
   "newsletterEnd dark 9-html-end-dark" "newsletterEnd light 9b-html-end-light" "translate light 10-translate"
   "gallery light 11-gallery" "about light 12-about" "menubar light 13-menubar" "menubarCopied dark 13b-menubar-copied"
   "palette dark 14-reduce-transparency -PliReduceTransparency YES" "palette light 14b-increase-contrast -PliIncreaseContrast YES"
+  "welcome light 15-welcome" "welcome dark 15b-welcome-dark" "setup light 16-setup" "setupForm dark 16b-setup-form"
+  "library light 17-library" "library dark 17b-library-dark" "librarySyncing light 17c-syncing"
+  "libraryOffline dark 17d-offline" "librarySignIn light 17e-sign-in-failed" "libraryRetry dark 17f-retry"
 )
 for scene in $scenes; do
   print -- "== $scene"

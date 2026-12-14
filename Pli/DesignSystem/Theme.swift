@@ -12,6 +12,8 @@ enum Brand {
     static let neutralWhite = Color(light: 0xF5F5F7, dark: 0xF5F5F7)
     static let graphite = Color(light: 0x1D1D1F, dark: 0x1D1D1F)
     static let tagline = String(localized: "A better way to mail.")
+    /// From the asset catalog: the system icon cache can serve a stale icon for days.
+    static var appIcon: NSImage { NSImage(named: "AppIcon") ?? NSApp.applicationIconImage }
 }
 
 /// The three columns read as three planes: translucent navigation, a quiet list, a bright reading surface.

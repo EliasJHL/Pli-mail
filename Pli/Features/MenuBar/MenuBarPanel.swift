@@ -9,12 +9,17 @@ struct MenuBarPanel: View {
     @State private var updated = Date.now
 
     private var codes: [Message] {
-        model.messages.filter { $0.mailbox == .inbox && $0.verificationCode != nil }.sorted { $0.date > $1.date }.prefix(3).map { $0 }
+        // Only codes still valid: an expired code is never offered for quick copy. Demo codes don't expire.
+        model.messages.filter { $0.mailbox == .inbox && (model.isDemo ? $0.verificationCode : $0.activeCode()) != nil }
+            .sorted { $0.date > $1.date }.prefix(3).map { $0 }
     }
 
     private var recent: [Message] {
         model.messages.filter { $0.mailbox == .inbox }.sorted { $0.date > $1.date }.prefix(5).map { $0 }
     }
+
+    private var checking: Bool { model.isDemo ? refreshing : model.library.isSyncing }
+    private var lastUpdate: Date? { model.isDemo ? updated : model.library.lastUpdated }
 
     private var unread: Int { model.messages.filter { $0.mailbox == .inbox && $0.isUnread }.count }
 
@@ -36,12 +41,14 @@ struct MenuBarPanel: View {
 
     private var header: some View {
         HStack(spacing: Space.m) {
-            Image(nsImage: NSApp.applicationIconImage)
+            Image(nsImage: Brand.appIcon)
                 .resizable()
                 .frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: 0) {
                 Text(Branding.name).font(.system(size: 13, weight: .semibold))
-                Text(refreshing ? String(localized: "Checking for mail…") : String(localized: "Updated \(updated.formatted(.relative(presentation: .named)))"))
+                Text(checking ? String(localized: "Checking for mail…")
+                     : lastUpdate.map { String(localized: "Updated \($0.formatted(.relative(presentation: .named)))") }
+                     ?? String(localized: "Not yet updated"))
                     .font(Typography.caption)
                     .foregroundStyle(.secondary)
                     .contentTransition(.opacity)
@@ -57,12 +64,12 @@ struct MenuBarPanel: View {
             }
             Button(action: refresh) {
                 Image(systemName: "arrow.clockwise")
-                    .rotationEffect(.degrees(refreshing ? 360 : 0))
-                    .animation(refreshing ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default, value: refreshing)
+                    .rotationEffect(.degrees(checking ? 360 : 0))
+                    .animation(checking ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default, value: checking)
             }
             .buttonStyle(.quiet)
-            .help("Check for Mail (demo)")
-            .disabled(refreshing)
+            .help(model.isDemo ? "Check for Mail (demo)" : "Get New Mail")
+            .disabled(checking || !model.canPerform(.getMail) && !model.isDemo)
         }
         .padding(.horizontal, Space.l + 2)
         .padding(.vertical, Space.m + 2)
@@ -102,6 +109,7 @@ struct MenuBarPanel: View {
     }
 
     private func refresh() {
+        guard model.isDemo else { return model.perform(.getMail) }
         refreshing = true
         Task {
             try? await Task.sleep(for: .seconds(1))  // demo: nothing to fetch yet
@@ -198,13 +206,17 @@ private struct RecentRow: View {
 }
 
 /// The menu bar item: an envelope and the unread count.
+/// Monochrome, like the system's own items. The unread count is opt-in.
 struct MenuBarLabel: View {
+    static let showsUnreadKey = "menuBar.showsUnreadCount"
+
     let unread: Int
+    @AppStorage(Self.showsUnreadKey) private var showsUnread = false
 
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: unread > 0 ? "envelope.badge.fill" : "envelope")
-            if unread > 0 { Text(unread, format: .number).monospacedDigit() }
+            Image(systemName: "envelope")
+            if showsUnread, unread > 0 { Text(unread, format: .number).monospacedDigit() }
         }
         .accessibilityLabel(Text("\(Branding.name), \(unread) unread"))
     }

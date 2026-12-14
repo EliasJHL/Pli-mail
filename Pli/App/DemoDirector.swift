@@ -1,6 +1,9 @@
 #if DEBUG
     import AppKit
     import ImageIO
+    import MailEngine
+    import MailStore
+    import MailSync
     import OSLog
     import ScreenCaptureKit
     import SwiftUI
@@ -20,6 +23,61 @@
             case notch, notchCompact, notchCopied, notchQueue, notchNoNotch, notchFullscreen
             case notchHover, notchAutoDismiss, notchFocus, notchReducedMotion
             case menubar, menubarCopied
+            case welcome, setup, setupForm, library, librarySyncing, libraryOffline, librarySignIn, libraryRetry
+        }
+
+        /// Scenes about real accounts run on an in-memory database, filled through the store's own
+        /// sync path, with synchronization off: they never reach a server.
+        static func makeModel() -> AppModel? {
+            guard let scene = defaults.string(forKey: "PliScene").flatMap(Scene.init(rawValue:)) else { return nil }
+            switch scene {
+            case .welcome, .setup, .setupForm:
+                return AppModel(demo: false, library: MailLibrary(inMemory: true, autoSync: false))
+            case .library, .librarySyncing, .libraryOffline, .librarySignIn, .libraryRetry:
+                let library = MailLibrary(inMemory: true, autoSync: false)
+                seed(library)
+                return AppModel(demo: false, library: library)
+            default:
+                return AppModel(demo: true)
+            }
+        }
+
+        static let reviewAccountID = "review-account"
+
+        private static func seed(_ library: MailLibrary) {
+            guard let store = library.store else { return }
+            do {
+                try store.save(StoredAccount(
+                    id: reviewAccountID, name: "Fastmail", address: "test@example.com", provider: MailProvider.fastmail.rawValue,
+                    paletteIndex: 1, monogram: "F", imapHost: "imap.example.com", imapPort: 993, username: "test@example.com",
+                    authMethod: "password"))
+                let folders = try store.syncMailboxes(accountId: reviewAccountID, [
+                    DiscoveredMailbox(path: "INBOX", name: "Inbox", role: .inbox, isSelectable: true),
+                    DiscoveredMailbox(path: "Sent", name: "Sent", role: .sent, isSelectable: true),
+                ])
+                guard let inbox = folders.first(where: { $0.role == .inbox })?.id else { return }
+                let source = DemoMailbox.messages(now: .now).filter { $0.mailbox == .inbox && $0.accountID == DemoMailbox.accounts[1].id }
+                let incoming = source.enumerated().map { index, message in
+                    var parsed = ParsedMessage()
+                    parsed.messageID = "\(message.id)@review.example"
+                    parsed.subject = message.subject
+                    parsed.from = message.sender
+                    parsed.to = message.recipients
+                    parsed.date = message.date
+                    switch message.body {
+                    case .text(let text): parsed.textBody = text
+                    case .html(let html): parsed.htmlBody = html
+                    }
+                    parsed.hasListUnsubscribe = message.hasUnsubscribe
+                    parsed.isBulk = message.hasUnsubscribe
+                    return IncomingMessage(
+                        uid: Int64(index + 1), isSeen: !message.isUnread, isFlagged: message.isFlagged, size: 2048,
+                        internalDate: message.date, parsed: parsed)
+                }
+                try store.apply(MailboxBatch(mailboxId: inbox, uidValidity: 1, uidNext: Int64(incoming.count + 1), messages: incoming))
+            } catch {
+                report("Check failed: review database could not be seeded: \(error)")
+            }
         }
 
         private static let log = Logger(subsystem: "app.pli", category: "review")
@@ -44,6 +102,28 @@
 
             var target: Target = .window("main")
             switch scene {
+            case .welcome:
+                check(model.showsWelcome, "first launch without accounts shows the welcome")
+            case .setup, .setupForm:
+                model.setupProvider = scene == .setupForm ? .iCloud : nil
+                model.perform(.addAccount)
+                try? await Task.sleep(for: .milliseconds(600))
+            case .library, .librarySyncing, .libraryOffline, .librarySignIn, .libraryRetry:
+                let id = reviewAccountID
+                check(model.messages.contains { $0.id.hasPrefix("store-") } && !model.isDemo, "the list reads the local database")
+                check(!model.canPerform(.archive) && !model.canPerform(.toggleFlag), "real mail is read-only")
+                switch scene {
+                case .librarySyncing:
+                    model.library.reviewSet(.syncing(SyncProgress(mailbox: "Inbox", fetched: 75, total: 200)), for: id)
+                case .libraryOffline: model.library.reviewSet(.offline, for: id, online: false)
+                case .librarySignIn: model.library.reviewSet(.signInFailed, for: id)
+                case .libraryRetry: model.library.reviewSet(.failed("The server stopped responding.", retryAt: .now + 60), for: id)
+                default: model.library.reviewSet(.upToDate(.now - 120), for: id)
+                }
+                model.selectedMessageID = model.messages.first { $0.tags.contains(.code) }?.id ?? model.messages.first?.id
+                try? await Task.sleep(for: .milliseconds(500))
+                check(model.selectedMessage?.isUnread == true || model.selectedMessage == nil || !model.canModify,
+                      "opening a real message doesn't mark it read on the server")
             case .inbox:
                 model.selectedMessageID = "maya-launch"
             case .narrow:
@@ -170,7 +250,7 @@
             let instant: Set<Scene> = [.notchCopied, .notchCompact, .notchHover]
             // (notchCompact already waited for its fade-in above)
             try? await Task.sleep(for: .seconds(instant.contains(scene) ? 0 : 1.2))
-            if case .window(let id) = target {
+            if let id = target.windowID {
                 // Prepared in the background; in front only for the instant of the capture, then quit.
                 await requestForeground()
                 window(id)?.makeKeyAndOrderFront(nil)
@@ -200,7 +280,10 @@
             where key.hasPrefix("NSWindow Frame") || key.hasPrefix("NSSplitView") || key.contains("SplitView") {
                 defaults.removeObject(forKey: key)
             }
+            // An open sheet can hold termination back; close it first, and never outlive the review.
+            for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
             NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
         }
 
         // MARK: Verifications
@@ -325,7 +408,16 @@
 
         // MARK: Capture
 
-        enum Target { case window(String), notch, menuBar }
+        enum Target {
+            case window(String), windowWithSheet(String), notch, menuBar
+
+            var windowID: String? {
+                switch self {
+                case .window(let id), .windowWithSheet(let id): id
+                case .notch, .menuBar: nil
+                }
+            }
+        }
 
         private static func window(_ prefix: String) -> NSWindow? {
             NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(prefix) == true && $0.isVisible }
@@ -337,6 +429,12 @@
                 switch target {
                 case .window(let id):
                     image = try await capture(window: window(id))
+                case .windowWithSheet(let id):
+                    // A sheet is its own window: capture the region so it appears over its parent.
+                    guard let parent = window(id), let screen = parent.screen else { throw CaptureError.noWindow }
+                    let frame = parent.frame
+                    image = try await captureRegion(of: screen, CGRect(
+                        x: frame.minX - screen.frame.minX, y: screen.frame.maxY - frame.maxY, width: frame.width, height: frame.height))
                 case .notch:
                     guard let screen = NotchController.shared.targetScreen else { return }
                     image = try await captureRegion(of: screen, CGRect(x: screen.frame.width / 2 - 360, y: 0, width: 720, height: 230))

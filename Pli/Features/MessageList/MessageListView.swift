@@ -61,19 +61,23 @@ struct MessageListView: View {
                             .listRowSeparatorTint(Color.separatorSoft)
                             .contextMenu { MessageContextMenu(message: message) }
                             .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) { model.move(message.id, to: .trash) } label: {
-                                    Label("Delete", systemImage: "trash")
+                                if model.canModify {
+                                    Button(role: .destructive) { model.move(message.id, to: .trash) } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                    Button { model.move(message.id, to: .archive) } label: {
+                                        Label("Archive", systemImage: "archivebox")
+                                    }
+                                    .tint(.indigo)
                                 }
-                                Button { model.move(message.id, to: .archive) } label: {
-                                    Label("Archive", systemImage: "archivebox")
-                                }
-                                .tint(.indigo)
                             }
                             .swipeActions(edge: .leading) {
-                                Button { model.setUnread(message.id, !message.isUnread) } label: {
-                                    Label(message.isUnread ? "Read" : "Unread", systemImage: "envelope.badge")
+                                if model.canModify {
+                                    Button { model.setUnread(message.id, !message.isUnread) } label: {
+                                        Label(message.isUnread ? "Read" : "Unread", systemImage: "envelope.badge")
+                                    }
+                                    .tint(.blue)
                                 }
-                                .tint(.blue)
                             }
                     }
                 } header: {
@@ -384,13 +388,17 @@ struct MessageContextMenu: View {
             Button("Copy Sign-in Code", systemImage: "key") { model.copyCode(for: message) }
             Divider()
         }
-        Button(message.isUnread ? "Mark as Read" : "Mark as Unread", systemImage: "envelope.badge") {
-            model.setUnread(message.id, !message.isUnread)
+        // Real mail is read-only for now.
+        Group {
+            Button(message.isUnread ? "Mark as Read" : "Mark as Unread", systemImage: "envelope.badge") {
+                model.setUnread(message.id, !message.isUnread)
+            }
+            Button(message.isFlagged ? "Unflag" : "Flag", systemImage: "flag") { model.toggleFlag(message.id) }
+            Divider()
+            Button("Archive", systemImage: "archivebox") { model.move(message.id, to: .archive) }
+            Button("Move to Junk", systemImage: "xmark.bin") { model.move(message.id, to: .junk) }
+            Button("Delete", systemImage: "trash", role: .destructive) { model.move(message.id, to: .trash) }
         }
-        Button(message.isFlagged ? "Unflag" : "Flag", systemImage: "flag") { model.toggleFlag(message.id) }
-        Divider()
-        Button("Archive", systemImage: "archivebox") { model.move(message.id, to: .archive) }
-        Button("Move to Junk", systemImage: "xmark.bin") { model.move(message.id, to: .junk) }
-        Button("Delete", systemImage: "trash", role: .destructive) { model.move(message.id, to: .trash) }
+        .disabled(!model.canModify)
     }
 }

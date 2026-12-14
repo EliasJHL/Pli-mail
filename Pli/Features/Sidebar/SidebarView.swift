@@ -31,7 +31,7 @@ struct SidebarView: View {
                     SidebarRow(item: .smart(tag), title: tag.folderTitle, icon: .symbol(tag.sidebarSymbol, tag.tint), sidebarFocused: focused)
                 }
 
-                SectionTitle("Labels")
+                if !model.labels.isEmpty { SectionTitle("Labels") }
                 ForEach(model.labels, id: \.self) { label in
                     SidebarRow(item: .label(label), title: label, icon: .dot(Self.labelColors[label] ?? .gray), sidebarFocused: focused)
                 }
@@ -46,7 +46,9 @@ struct SidebarView: View {
         .onKeyPress(.downArrow) { move(1) }
         .onKeyPress(.upArrow) { move(-1) }
         .safeAreaInset(edge: .top, spacing: 0) { AccountStrip() }
-        .safeAreaInset(edge: .bottom, spacing: 0) { DemoFooter() }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.isDemo { DemoFooter() } else { SyncFooter() }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Mailboxes"))
     }
@@ -167,7 +169,7 @@ private struct AccountStrip: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.selectedAccount?.name ?? String(localized: "All Accounts"))
                     .font(.system(size: 12.5, weight: .semibold))
-                Text(model.selectedAccount?.address ?? String(localized: "\(model.accounts.count) accounts, one inbox"))
+                Text(model.selectedAccount?.address ?? (model.accounts.count == 1 ? String(localized: "1 account") : String(localized: "\(model.accounts.count) accounts, one inbox")))
                     .font(Typography.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

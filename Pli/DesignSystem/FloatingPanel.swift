@@ -1,17 +1,26 @@
 import AppKit
 import SwiftUI
 
-/// System accessibility settings, with Debug-only launch overrides so each path can be reviewed.
+/// System accessibility settings, which Pli's own preferences can only strengthen, never relax.
+/// Debug-only launch overrides let each path be reviewed.
 enum AccessibilitySettings {
+    static let reduceTransparencyKey = "accessibility.reduceTransparency"
+    static let increaseContrastKey = "accessibility.increaseContrast"
+    static let reduceMotionKey = "accessibility.reduceMotion"
+
     static var reduceTransparency: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || override("PliReduceTransparency")
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || preference(reduceTransparencyKey)
+            || override("PliReduceTransparency")
     }
     static var increaseContrast: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || override("PliIncreaseContrast")
+        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || preference(increaseContrastKey)
+            || override("PliIncreaseContrast")
     }
     static var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || override("PliReduceMotion")
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || preference(reduceMotionKey) || override("PliReduceMotion")
     }
+
+    private static func preference(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
 
     private static func override(_ key: String) -> Bool {
         #if DEBUG
@@ -27,12 +36,15 @@ enum AccessibilitySettings {
 struct FloatingPanelBackground: ViewModifier {
     var cornerRadius: CGFloat = Radius.panel
     @Environment(\.colorScheme) private var colorScheme
+    // Observed so panels update as soon as the preference changes.
+    @AppStorage(AccessibilitySettings.reduceTransparencyKey) private var solid = false
+    @AppStorage(AccessibilitySettings.increaseContrastKey) private var outlined = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let contrast = AccessibilitySettings.increaseContrast
+        let contrast = outlined || AccessibilitySettings.increaseContrast
         Group {
-            if AccessibilitySettings.reduceTransparency {
+            if solid || AccessibilitySettings.reduceTransparency {
                 content.background(Surface.raised, in: shape)
             } else {
                 content

@@ -55,7 +55,8 @@ struct ComposerView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true, onCompletion: attach)
         .overlay(alignment: .top) {
             if sendNotice {
-                Label("Not sent — sending is disabled in the demo", systemImage: "flask")
+                Label(model.isDemo ? "Not sent — sending is disabled in the demo" : "Not sent — \(Branding.name) is read-only for now",
+                      systemImage: model.isDemo ? "flask" : "lock")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, Space.l)
                     .frame(height: 30)
