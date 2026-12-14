@@ -160,6 +160,24 @@ let rawMessage = "Message-ID: <a@x>\r\nSubject: Hi\r\nFrom: Ada <ada@example.com
         await client.logout()
     }
 
+    /// Opt-in: a self-signed server on PLI_UNTRUSTED_TLS_PORT whose certificate has PLI_PINNED_SHA256.
+    /// Pinning accepts exactly that certificate on 127.0.0.1, and nothing else.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PLI_PINNED_SHA256"] != nil))
+    func pinnedLoopbackCertificateIsTheOnlyOneAccepted() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let port = UInt16(environment["PLI_UNTRUSTED_TLS_PORT"]!)!
+        let pin = environment["PLI_PINNED_SHA256"]!
+        let client = try await IMAPClient.connect(host: "127.0.0.1", port: port, pinnedSHA256: pin)
+        await client.logout()
+        await #expect(throws: TransportError.self) {
+            _ = try await IMAPClient.connect(host: "127.0.0.1", port: port, pinnedSHA256: String(repeating: "0", count: 64))
+        }
+        // A pin never applies off this Mac: "localhost" falls back to normal validation and is refused.
+        await #expect(throws: TransportError.self) {
+            _ = try await IMAPClient.connect(host: "localhost", port: port, pinnedSHA256: pin)
+        }
+    }
+
     /// Opt-in: needs `openssl s_server` with a self-signed certificate on port 9993 (see docs).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PLI_UNTRUSTED_TLS_PORT"] != nil))
     func refusesAnUntrustedCertificate() async throws {
