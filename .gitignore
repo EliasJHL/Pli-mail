@@ -1,0 +1,19 @@
+# Build output
+build/
+DerivedData/
+.build/
+.swiftpm/
+
+# Generated from project.yml by XcodeGen
+*.xcodeproj/
+
+# Review captures (regenerate with scripts/review-set.sh)
+Review/
+
+# Xcode and macOS
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Local only
+Config/Signing.xcconfig

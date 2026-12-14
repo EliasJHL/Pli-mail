@@ -1,0 +1,10 @@
+// Product identity. Rename here only; code reads the name back from the bundle.
+PLI_PRODUCT_NAME = Pli
+PLI_BUNDLE_ID = app.pli.mac
+
+// Signing defaults to ad hoc. Put your team and identity in Config/Signing.xcconfig (not tracked):
+//   PLI_TEAM = <team id>
+//   PLI_SIGN_IDENTITY = <certificate SHA-1 or name>
+PLI_TEAM =
+PLI_SIGN_IDENTITY = -
+#include? "Signing.xcconfig"
