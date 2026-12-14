@@ -4,6 +4,7 @@
     import MailEngine
     import MailStore
     import MailSync
+    import MailTransport
     import OSLog
     import ScreenCaptureKit
     import SwiftUI
@@ -24,6 +25,7 @@
             case notchHover, notchAutoDismiss, notchFocus, notchReducedMotion
             case menubar, menubarCopied
             case welcome, setup, setupForm, library, librarySyncing, libraryOffline, librarySignIn, libraryRetry
+            case protonHelper
         }
 
         /// Scenes about real accounts run on an in-memory database, filled through the store's own
@@ -31,7 +33,7 @@
         static func makeModel() -> AppModel? {
             guard let scene = defaults.string(forKey: "PliScene").flatMap(Scene.init(rawValue:)) else { return nil }
             switch scene {
-            case .welcome, .setup, .setupForm:
+            case .welcome, .setup, .setupForm, .protonHelper:
                 return AppModel(demo: false, library: MailLibrary(inMemory: true, autoSync: false))
             case .library, .librarySyncing, .libraryOffline, .librarySignIn, .libraryRetry:
                 let library = MailLibrary(inMemory: true, autoSync: false)
@@ -104,6 +106,23 @@
             switch scene {
             case .welcome:
                 check(model.showsWelcome, "first launch without accounts shows the welcome")
+            case .protonHelper:
+                // The embedded helper, inside the sandbox: starts, listens on 127.0.0.1, and is
+                // reachable only with its pinned certificate. No Proton account is involved.
+                do {
+                    let server = try await ProtonBridge.serve(executable: MailLibrary.protonHelper)
+                    let client = try await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: server.fingerprint)
+                    check(await client.capabilities.contains("AUTH=PLAIN"), "the sandboxed Proton helper serves IMAP over pinned TLS")
+                    await client.logout()
+                    let wrongPin = try? await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: String(repeating: "0", count: 64))
+                    check(wrongPin == nil, "a different certificate is refused")
+                    await server.process.stop()
+                    try? await Task.sleep(for: .milliseconds(300))
+                    check(await !server.process.isRunning, "the helper stops with Pli")
+                } catch {
+                    report("Check failed: Proton helper: \(error)")
+                }
+                return finish()
             case .setup, .setupForm:
                 model.setupProvider = scene == .setupForm
                     ? defaults.string(forKey: "PliSetupProvider").flatMap(AccountProvider.init(rawValue:)) ?? .iCloud : nil

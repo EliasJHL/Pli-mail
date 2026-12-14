@@ -36,6 +36,11 @@ final class MailLibrary {
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var bodies: [Message.ID: MessageBody] = [:]
     @ObservationIgnored private var knownIDs: Set<Message.ID>?
+    /// The Proton helper's local IMAP server, started on demand and stopped with Pli.
+    @ObservationIgnored private var protonServer: (process: ProtonBridgeProcess, port: UInt16, fingerprint: String)?
+
+    /// `pli-proton`, built from vendored hydroxide and embedded in the app.
+    static let protonHelper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/pli-proton")
     /// Called with messages that arrived while Pli was running.
     @ObservationIgnored var onNewMessages: ([Message]) -> Void = { _ in }
 
@@ -152,10 +157,11 @@ final class MailLibrary {
         guard !storedAccounts.values.contains(where: { $0.address == address }) else { throw SetupError.duplicate }
 
         let usernames = new.tokens == nil ? new.provider.usernames(address: address, entered: new.username) : [address]
+        let method = new.provider == .proton ? "proton" : new.tokens == nil ? "password" : "oauth2"
         var lastError: (any Error)?
         for username in usernames {
             do {
-                let client = try await IMAPClient.connect(host: host, port: port)
+                let client = try await connect(method: method, host: host, port: port)
                 do {
                     if let tokens = new.tokens {
                         try await client.login(username: username, accessToken: tokens.accessToken)
@@ -172,7 +178,7 @@ final class MailLibrary {
                     id: UUID().uuidString, name: new.name.isEmpty ? address : new.name, address: address,
                     provider: new.provider.mailProvider.rawValue, paletteIndex: storedAccounts.count % AccountPalette.colors.count,
                     monogram: String((new.name.isEmpty ? address : new.name).prefix(1)).uppercased(),
-                    imapHost: host, imapPort: Int(port), username: username, authMethod: new.tokens == nil ? "password" : "oauth2")
+                    imapHost: host, imapPort: Int(port), username: username, authMethod: method)
                 try credentials.save(try new.tokens.map(Self.encode) ?? new.password, for: account.id)
                 do {
                     try store.save(account)
@@ -193,6 +199,9 @@ final class MailLibrary {
 
     /// Forgets the account on this Mac: its mail, its folders and its Keychain item.
     func remove(_ id: Account.ID) {
+        if let account = storedAccounts[id], account.authMethod == "proton" {
+            Task { await ProtonBridge.logout(executable: Self.protonHelper, username: account.username) }
+        }
         try? store?.deleteAccount(id)
         try? credentials.delete(for: id)
         status[id] = nil
@@ -255,7 +264,7 @@ final class MailLibrary {
                 return true
             }
             let accessToken = account.authMethod == "oauth2" ? try await freshAccessToken(account, secret: secret) : nil
-            let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
+            let client = try await connect(method: account.authMethod, host: account.imapHost, port: UInt16(account.imapPort))
             do {
                 if let accessToken {
                     try await client.login(username: account.username, accessToken: accessToken)
@@ -292,6 +301,18 @@ final class MailLibrary {
             isOnline = online
         }
     #endif
+
+    /// Proton goes through the local helper, trusted only for the certificate it announced;
+    /// every other account connects with the system's normal validation.
+    private func connect(method: String, host: String, port: UInt16) async throws -> IMAPClient {
+        guard method == "proton" else { return try await IMAPClient.connect(host: host, port: port) }
+        if let server = protonServer, await server.process.isRunning {
+            return try await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: server.fingerprint)
+        }
+        let server = try await ProtonBridge.serve(executable: Self.protonHelper)
+        protonServer = server
+        return try await IMAPClient.connect(host: "127.0.0.1", port: server.port, pinnedSHA256: server.fingerprint)
+    }
 
     /// The stored access token, refreshed first if it is about to expire.
     private func freshAccessToken(_ account: StoredAccount, secret: String) async throws -> String {
@@ -355,13 +376,14 @@ enum AccountProvider: String, CaseIterable, Identifiable {
         case .gmail: "imap.gmail.com"
         case .outlook: "outlook.office365.com"
         case .fastmail: "imap.fastmail.com"
-        // Proton has no public IMAP server: Proton Mail Bridge serves it on this Mac.
+        // Proton has no IMAP server: Pli's embedded helper serves one on this Mac.
         case .proton: "127.0.0.1"
         case .imap: nil
         }
     }
 
-    var defaultPort: Int { self == .proton ? 1143 : 993 }
+    /// Proton's helper picks a free port each time it starts.
+    var defaultPort: Int { self == .proton ? 0 : 993 }
 
     /// Sign-in through the provider's own page, when this build has a client ID for it.
     var oauth: OAuthConfiguration? { Self.oauth(for: mailProvider) }
@@ -385,7 +407,6 @@ enum AccountProvider: String, CaseIterable, Identifiable {
         case .iCloud: URL(string: "https://support.apple.com/102654")
         case .gmail: URL(string: "https://support.google.com/accounts/answer/185833")
         case .fastmail: URL(string: "https://www.fastmail.help/hc/en-us/articles/360058752854")
-        case .proton: URL(string: "https://proton.me/support/comprehensive-guide-to-bridge-settings")
         default: nil
         }
     }

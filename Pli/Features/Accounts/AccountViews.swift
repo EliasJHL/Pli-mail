@@ -29,6 +29,10 @@ struct AccountSetupView: View {
     @State private var port = 993
     @State private var username = ""
     @State private var usesPassword = false
+    /// Proton sign-in in progress: the helper's current question.
+    @State private var protonStep: ProtonSignInStep?
+    @State private var protonProcess: ProtonBridgeProcess?
+    @State private var stepAnswer = ""
     @State private var working = false
     @State private var error: String?
     @FocusState private var focusedField: Bool
@@ -109,11 +113,25 @@ struct AccountSetupView: View {
                         TextField("IMAP Server", text: $host, prompt: Text("imap.example.com"))
                         TextField("Username", text: $username, prompt: Text("Same as email"))
                     }
-                    if provider == .proton || provider == .imap {
+                    if provider == .imap {
                         TextField("Port", value: $port, format: .number.grouping(.never))
                     }
                     if password {
                         SecureField(passwordLabel(provider), text: $password)
+                            .disabled(protonStep != nil)
+                    }
+                    switch protonStep {
+                    case .twoFactorCode:
+                        TextField("Two-Factor Code", text: $stepAnswer, prompt: Text("From your authenticator app"))
+                            .textContentType(.oneTimeCode)
+                    case .mailboxPassword:
+                        SecureField("Mailbox Password", text: $stepAnswer)
+                    case .verification(let url):
+                        LabeledContent("Verification") {
+                            Button("Open Again") { openURL(url) }
+                        }
+                    case .done, nil:
+                        EmptyView()
                     }
                 } header: {
                     HStack(spacing: Space.s) {
@@ -154,19 +172,27 @@ struct AccountSetupView: View {
 
             HStack {
                 Button("Back") {
+                    stopProton()
                     self.provider = nil
                     error = nil
                 }
                 Spacer()
                 if working { ProgressView().controlSize(.small) }
-                Button("Cancel", role: .cancel, action: onClose)
-                    .keyboardShortcut(.cancelAction)
-                if let oauth, !password {
+                Button("Cancel", role: .cancel) {
+                    stopProton()
+                    onClose()
+                }
+                .keyboardShortcut(.cancelAction)
+                if let step = protonStep {
+                    Button("Continue") { continueProton(step) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(stepAnswer.isEmpty && !isVerification(step))
+                } else if let oauth, !password {
                     Button("Continue with \(provider.companyName)") { signIn(provider, oauth: oauth) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!address.contains("@"))
                 } else {
-                    Button("Sign In") { signIn(provider, oauth: nil) }
+                    Button("Sign In") { provider == .proton ? startProton() : signIn(provider, oauth: nil) }
                         .keyboardShortcut(.defaultAction)
                         .disabled(address.isEmpty || self.password.isEmpty || (provider == .imap && host.isEmpty))
                 }
@@ -178,10 +204,90 @@ struct AccountSetupView: View {
 
     private func passwordLabel(_ provider: AccountProvider) -> LocalizedStringKey {
         switch provider {
-        case .proton: "Bridge Password"
-        case .imap: "Password"
+        case .proton, .imap: "Password"
         default: "App Password"
         }
+    }
+
+    // MARK: Proton
+
+    private func isVerification(_ step: ProtonSignInStep) -> Bool {
+        if case .verification = step { true } else { false }
+    }
+
+    private func startProton() {
+        working = true
+        error = nil
+        Task {
+            do {
+                let (process, step) = try await ProtonBridge.signIn(
+                    executable: MailLibrary.protonHelper, username: address.trimmingCharacters(in: .whitespaces).lowercased(),
+                    password: password)
+                protonProcess = process
+                await advanceProton(to: step)
+            } catch {
+                finishProton(error)
+            }
+        }
+    }
+
+    private func continueProton(_ step: ProtonSignInStep) {
+        guard let process = protonProcess else { return }
+        working = true
+        error = nil
+        let answer = stepAnswer
+        Task {
+            do {
+                await advanceProton(to: try await ProtonBridge.answer(answer, to: step, on: process))
+            } catch {
+                finishProton(error)
+            }
+        }
+    }
+
+    /// Shows the helper's next question, or adds the account once Proton has let us in.
+    private func advanceProton(to step: ProtonSignInStep) async {
+        stepAnswer = ""
+        working = false
+        switch step {
+        case .verification(let url):
+            protonStep = step
+            openURL(url)
+        case .twoFactorCode, .mailboxPassword:
+            protonStep = step
+        case .done(let bridgePassword):
+            working = true
+            do {
+                try await model.library.add(.init(
+                    provider: .proton, name: name, address: address, password: bridgePassword, host: "", port: 0,
+                    username: "", tokens: nil))
+                password = ""
+                protonStep = nil
+                protonProcess = nil
+                working = false
+                model.setDemo(false)
+                onClose()
+            } catch {
+                finishProton(error)
+            }
+        }
+    }
+
+    private func finishProton(_ failure: any Error) {
+        stopProton()
+        working = false
+        error = switch failure {
+        case ProtonBridgeError.failed(let reason): String(localized: "Proton refused the sign-in. \(reason)")
+        case is ProtonBridgeError: String(localized: "The Proton connection stopped unexpectedly.")
+        default: failure.localizedDescription
+        }
+    }
+
+    private func stopProton() {
+        if let process = protonProcess { Task { await process.stop() } }
+        protonProcess = nil
+        protonStep = nil
+        stepAnswer = ""
     }
 
     private func signIn(_ provider: AccountProvider, oauth: OAuthConfiguration?) {
@@ -216,7 +322,7 @@ extension AccountProvider {
             oauth != nil ? String(localized: "Sign in with Google") : String(localized: "App password · needs 2-Step Verification")
         case .outlook: oauth != nil ? String(localized: "Sign in with Microsoft") : String(localized: "Microsoft sign-in isn't set up in this build")
         case .fastmail: String(localized: "App password from Fastmail settings")
-        case .proton: String(localized: "Through Proton Mail Bridge · paid plans")
+        case .proton: String(localized: "Your Proton password · free and paid plans")
         case .imap: String(localized: "Any server with IMAP over TLS")
         }
     }
@@ -228,7 +334,7 @@ extension AccountProvider {
         case .gmail where usingPassword:
             String(localized: "Works with personal accounts that use 2-Step Verification. Work accounts may require Google sign-in.")
         case .proton:
-            String(localized: "Proton Mail Bridge must be running. In Bridge, set Advanced settings › Connection mode to SSL, then copy the password Bridge shows for this account.")
+            String(localized: "Pli reaches Proton through hydroxide, an open-source bridge not made by Proton, running only on this Mac. Proton may change its service and interrupt it.")
         case .imap: String(localized: "Encrypted connection (implicit TLS) only.")
         default: nil
         }
