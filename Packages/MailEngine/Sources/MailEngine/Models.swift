@@ -35,7 +35,7 @@ public struct Account: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct Contact: Hashable, Sendable {
+public struct Contact: Hashable, Sendable, Codable {
     public var name: String
     public var address: String
     /// Organisations get a square avatar with a glyph; people get a round monogram.
