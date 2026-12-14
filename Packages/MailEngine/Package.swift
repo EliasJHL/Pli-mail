@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "MailEngine", targets: ["MailEngine"]),
         .library(name: "MailStore", targets: ["MailStore"]),
+        .library(name: "MailTransport", targets: ["MailTransport"]),
     ],
     dependencies: [
         // SQLite with migrations, observation and FTS5. Pinned: upgrades are deliberate.
@@ -17,7 +18,10 @@ let package = Package(
         .target(name: "MailEngine"),
         // Local database, the single source of truth for the interface.
         .target(name: "MailStore", dependencies: ["MailEngine", .product(name: "GRDB", package: "GRDB.swift")]),
+        // Read-only IMAP over Network.framework with system TLS validation.
+        .target(name: "MailTransport", dependencies: ["MailEngine"]),
         .testTarget(name: "MailEngineTests", dependencies: ["MailEngine"]),
         .testTarget(name: "MailStoreTests", dependencies: ["MailStore"]),
+        .testTarget(name: "MailTransportTests", dependencies: ["MailTransport"]),
     ]
 )
