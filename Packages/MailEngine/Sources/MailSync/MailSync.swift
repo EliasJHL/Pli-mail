@@ -19,6 +19,12 @@ public struct SyncProgress: Sendable, Equatable {
     public var mailbox: String
     public var fetched: Int
     public var total: Int
+
+    public init(mailbox: String, fetched: Int, total: Int) {
+        self.mailbox = mailbox
+        self.fetched = fetched
+        self.total = total
+    }
 }
 
 /// Copies one account's mail from server to store. Every step is committed with its sync

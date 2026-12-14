@@ -148,3 +148,9 @@ public struct StoredDraft: Codable, Sendable, Hashable, FetchableRecord, Mutable
 
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }
+
+/// What the interface shows: accounts and their newest messages.
+public struct LibrarySnapshot: Sendable {
+    public var accounts: [StoredAccount]
+    public var messages: [Message]
+}

@@ -153,3 +153,24 @@ func storeWithInbox(_ accountIds: [String] = ["a"]) throws -> (MailStore, [Strin
         #expect(try MailStore.onDisk(at: url).accounts().map(\.id) == ["a"])
     }
 }
+
+@Suite struct SnapshotTests {
+    @Test func snapshotMapsToDomainMessagesWithoutHTML() throws {
+        let (store, inboxes) = try storeWithInbox()
+        var html = incoming(uid: 1, id: "h", subject: "Your code")
+        html.parsed.textBody = nil
+        html.parsed.htmlBody = "<p>Your verification code is <b>482913</b>.</p>"
+        try store.apply(MailboxBatch(mailboxId: inboxes["a"]!, uidValidity: 1, uidNext: 2, messages: [html]))
+
+        let snapshot = try store.writer.read { try MailStore.snapshot($0, limit: 10) }
+        let message = try #require(snapshot.messages.first)
+        #expect(message.mailbox == .inbox && message.isUnread)
+        #expect(message.tags.contains(.code))
+        #expect(message.verificationCode?.value == "482913")
+        // HTML-only mail is still searchable by its text.
+        #expect(try store.search("verification").count == 1)
+        // The reader gets the real HTML.
+        let id = try #require(StoredMessage.storeID(message.id))
+        #expect(try store.body(messageId: id) == .html("<p>Your verification code is <b>482913</b>.</p>"))
+    }
+}

@@ -109,7 +109,8 @@ public final class MailStore: Sendable {
                     isSeen: incoming.isSeen, isFlagged: incoming.isFlagged, size: incoming.size,
                     preview: String(parsed.plainText.collapsingSpaces.prefix(200)),
                     hasAttachments: parsed.attachments.contains { !$0.isInline },
-                    bodyText: parsed.textBody, bodyHTML: parsed.htmlBody,
+                    // Plain text always, even for HTML-only mail: search and previews read it.
+                    bodyText: parsed.plainText, bodyHTML: parsed.htmlBody,
                     hasListUnsubscribe: parsed.hasListUnsubscribe, isBulk: parsed.isBulk)
                 try stored.insert(db)
                 guard let messageId = stored.id else { continue }
@@ -258,6 +259,45 @@ public final class MailStore: Sendable {
             }
             sql += " ORDER BY message.date DESC LIMIT \(limit)"
             return try StoredMessage.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+        }
+    }
+
+    // MARK: Interface snapshot
+
+    /// Everything the interface lists, mapped to domain messages. HTML bodies stay in the
+    /// database until a message is opened (`body(messageId:)`).
+    public static func snapshot(_ db: Database, limit: Int) throws -> LibrarySnapshot {
+        let accounts = try StoredAccount.order(Column("createdAt")).fetchAll(db)
+        let roles = Dictionary(uniqueKeysWithValues: try StoredMailbox.fetchAll(db).compactMap { mailbox in mailbox.id.map { ($0, mailbox.role) } })
+        let messages = try StoredMessage.fetchAll(
+            db, sql: "SELECT id, accountId, mailboxId, uid, messageIdHeader, conversationId, subject, senderName, senderAddress, recipients, date, isSeen, isFlagged, size, preview, hasAttachments, bodyText, NULL AS bodyHTML, hasListUnsubscribe, isBulk FROM message ORDER BY date DESC LIMIT ?",
+            arguments: [limit])
+        let ids = messages.compactMap(\.id)
+        let attachments = Dictionary(grouping: try StoredAttachment.filter(ids.contains(Column("messageId"))).fetchAll(db), by: \.messageId)
+        let threads = Dictionary(uniqueKeysWithValues: try StoredConversation.fetchAll(db).map { ($0.id, $0.messageCount) })
+        return LibrarySnapshot(
+            accounts: accounts,
+            messages: messages.map { message in
+                message.domainMessage(
+                    role: roles[message.mailboxId] ?? nil, attachments: attachments[message.id ?? 0] ?? [],
+                    threadCount: threads[message.conversationId] ?? 1)
+            })
+    }
+
+    /// Delivers a fresh snapshot on the main actor now and after every committed change.
+    /// Keep the returned object alive for as long as updates are wanted.
+    @MainActor
+    public func observe(limit: Int = 2000, onError: @escaping @MainActor (any Error) -> Void, onChange: @escaping @MainActor (LibrarySnapshot) -> Void) -> AnyObject {
+        ValueObservation.tracking { db in try Self.snapshot(db, limit: limit) }
+            .start(in: writer, scheduling: .immediate, onError: onError, onChange: onChange)
+    }
+
+    /// The full body of one message, for the reader.
+    public func body(messageId: Int64) throws -> MessageBody? {
+        try writer.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT bodyText, bodyHTML FROM message WHERE id = ?", arguments: [messageId]) else { return nil }
+            if let html: String = row["bodyHTML"] { return .html(html) }
+            return .text(row["bodyText"] ?? "")
         }
     }
 
