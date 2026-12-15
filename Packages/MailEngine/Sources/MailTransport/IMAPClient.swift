@@ -5,11 +5,12 @@ import MailEngine
 /// folders are opened with EXAMINE and bodies fetched with BODY.PEEK, so nothing on the
 /// server changes, not even the \Seen flag.
 public actor IMAPClient {
-    static let allowedCommands: Set<String> = ["CAPABILITY", "LOGIN", "AUTHENTICATE", "LIST", "EXAMINE", "UID", "LOGOUT", "NOOP"]
+    static let allowedCommands: Set<String> = ["CAPABILITY", "LOGIN", "AUTHENTICATE", "LIST", "EXAMINE", "UID", "LOGOUT", "NOOP", "IDLE"]
     static let allowedUIDCommands: Set<String> = ["SEARCH", "FETCH"]
 
     private let stream: any ByteStream
-    private let timeout: Duration
+    private var timeout: Duration
+    private var idleTag: String?
     private var buffer: [UInt8] = []
     private var nextTag = 1
     public private(set) var capabilities: Set<String> = []
@@ -133,6 +134,58 @@ public actor IMAPClient {
             result[uid] = Self.flags(items["FLAGS"])
         }
         return result
+    }
+
+    /// Waits in IDLE (RFC 2177) until the server announces new mail in the open folder, or until
+    /// `duration` passes. Returns whether mail arrived. Servers drop idle clients after about
+    /// 30 minutes, so callers loop with a shorter duration.
+    public func idle(for duration: Duration) async throws -> Bool {
+        guard capabilities.contains("IDLE") else { throw TransportError.protocolError("The server can't notify new mail") }
+        let tag = "P\(nextTag)"
+        nextTag += 1
+        let saved = timeout
+        timeout = duration + .seconds(60)
+        defer { timeout = saved }
+
+        try await stream.send(Data("\(tag) IDLE\r\n".utf8))
+        idleTag = tag
+        let stopper = Task { [weak self] in
+            try await Task.sleep(for: duration)
+            try await self?.endIdle()
+        }
+        defer { stopper.cancel() }
+
+        var arrived = false
+        while true {
+            let response = try await readResponse()
+            switch response.tag {
+            case "+":
+                continue  // idling
+            case "*":
+                if response.values.dropFirst().first?.text?.uppercased() == "BYE" {
+                    stream.close()
+                    throw TransportError.closed
+                }
+                if response.values.count >= 3, response.values[2].text?.uppercased() == "EXISTS" {
+                    arrived = true
+                    try await endIdle()
+                }
+            case tag:
+                guard response.values.dropFirst().first?.text?.uppercased() == "OK" else {
+                    throw TransportError.commandFailed(response.values.dropFirst(2).compactMap(\.text).joined(separator: " "))
+                }
+                return arrived
+            default:
+                continue
+            }
+        }
+    }
+
+    /// Leaves IDLE once; the server then completes the command.
+    private func endIdle() async throws {
+        guard idleTag != nil else { return }
+        idleTag = nil
+        try await stream.send(Data("DONE\r\n".utf8))
     }
 
     public func logout() async {

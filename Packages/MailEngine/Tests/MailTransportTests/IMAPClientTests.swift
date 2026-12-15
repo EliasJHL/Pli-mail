@@ -20,8 +20,8 @@ actor ScriptedServer: ByteStream {
 
     func send(_ data: Data) async throws {
         let line = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
-        // A bare "*" answers a challenge: it continues the last tagged command.
-        let parts = line == "*" ? [lastTag, "*"] : line.split(separator: " ", maxSplits: 1).map(String.init)
+        // An untagged line ("*" answering a challenge, "DONE" ending IDLE) continues the last command.
+        let parts = line.contains(" ") ? line.split(separator: " ", maxSplits: 1).map(String.init) : [lastTag, line]
         lastTag = parts[0]
         commands.append(parts[1])
         let verb = replies.keys.filter { parts[1].hasPrefix($0) }.max { $0.count < $1.count }
@@ -30,6 +30,8 @@ actor ScriptedServer: ByteStream {
     }
 
     func receive() async throws -> Data {
+        // Like a real server, wait for something to say; give up (closed) after a few seconds.
+        for _ in 0..<300 where outgoing.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         guard !outgoing.isEmpty else { return Data() }
         let chunk = outgoing.prefix(7)
         outgoing.removeFirst(chunk.count)
@@ -66,6 +68,22 @@ let rawMessage = "Message-ID: <a@x>\r\nSubject: Hi\r\nFrom: Ada <ada@example.com
         await #expect(throws: TransportError.authenticationFailed("Invalid credentials")) {
             try await client(rejecting).login(username: "ada@gmail.com", accessToken: "expired")
         }
+    }
+
+    @Test func idleReturnsAsSoonAsMailArrives() async throws {
+        let server = ScriptedServer(capabilities: "IMAP4rev1 IDLE", replies: [
+            "IDLE": "+ idling\r\n* 4 EXISTS", "DONE": "TAG OK IDLE terminated",
+        ])
+        let clock = ContinuousClock()
+        let start = clock.now
+        #expect(try await client(server).idle(for: .seconds(30)))
+        #expect(clock.now - start < .seconds(5))
+        #expect(await server.commands.suffix(2) == ["IDLE", "DONE"])
+    }
+
+    @Test func idleEndsQuietlyWhenNothingArrives() async throws {
+        let server = ScriptedServer(capabilities: "IMAP4rev1 IDLE", replies: ["IDLE": "+ idling", "DONE": "TAG OK IDLE terminated"])
+        #expect(try await client(server).idle(for: .milliseconds(300)) == false)
     }
 
     @Test func fallsBackToQuotedLogin() async throws {

@@ -33,13 +33,18 @@ public enum MailSynchronizer {
     /// Folders worth showing; `\All` would duplicate every message.
     static let syncedRoles: [MailboxRole] = [.inbox, .sent, .drafts, .archive, .junk, .trash]
 
+    /// `inboxOnly` skips folder discovery and the other folders: the fast path when the server
+    /// has just announced new mail.
     public static func sync(
         accountId: String, store: MailStore, server: any MailServer,
-        initialWindow: Int = 200, batchSize: Int = 25,
+        initialWindow: Int = 200, batchSize: Int = 25, inboxOnly: Bool = false,
         progress: @Sendable (SyncProgress) -> Void = { _ in }
     ) async throws {
-        let mailboxes = try store.syncMailboxes(accountId: accountId, try await server.listMailboxes())
-        let ordered = syncedRoles.compactMap { role in mailboxes.first { $0.role == role && $0.isSelectable } }
+        let known = try store.mailboxes(accountId: accountId)
+        let mailboxes = inboxOnly && known.contains { $0.role == .inbox }
+            ? known : try store.syncMailboxes(accountId: accountId, try await server.listMailboxes())
+        let roles = inboxOnly ? [.inbox] : syncedRoles
+        let ordered = roles.compactMap { role in mailboxes.first { $0.role == role && $0.isSelectable } }
         for mailbox in ordered {
             try Task.checkCancellation()
             try await syncMailbox(mailbox, store: store, server: server, initialWindow: initialWindow, batchSize: batchSize, progress: progress)
