@@ -56,10 +56,15 @@
                     DiscoveredMailbox(path: "Sent", name: "Sent", role: .sent, isSelectable: true),
                 ])
                 guard let inbox = folders.first(where: { $0.role == .inbox })?.id else { return }
-                let source = DemoMailbox.messages(now: .now).filter { $0.mailbox == .inbox && $0.accountID == DemoMailbox.accounts[1].id }
+                // `-PliSeedCount N` fills the inbox with N messages, to measure a large mailbox.
+                let demo = DemoMailbox.messages(now: .now).filter { $0.mailbox == .inbox }
+                let count = max(defaults.integer(forKey: "PliSeedCount"), 0)
+                let source = count > 0
+                    ? (0..<count).map { demo[$0 % demo.count] }
+                    : demo.filter { $0.accountID == DemoMailbox.accounts[1].id }
                 let incoming = source.enumerated().map { index, message in
                     var parsed = ParsedMessage()
-                    parsed.messageID = "\(message.id)@review.example"
+                    parsed.messageID = "\(message.id)-\(index)@review.example"
                     parsed.subject = message.subject
                     parsed.from = message.sender
                     parsed.to = message.recipients

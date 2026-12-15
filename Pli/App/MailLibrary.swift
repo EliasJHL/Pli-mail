@@ -32,6 +32,8 @@ final class MailLibrary {
     @ObservationIgnored private var storedAccounts: [Account.ID: StoredAccount] = [:]
     @ObservationIgnored private var schedule: Task<Void, Never>?
     @ObservationIgnored private var running: Set<Account.ID> = []
+    @ObservationIgnored private var pendingInbox: Set<Account.ID> = []
+    @ObservationIgnored private var watchers: [Account.ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var bodies: [Message.ID: MessageBody] = [:]
@@ -81,6 +83,10 @@ final class MailLibrary {
 
     private func apply(_ snapshot: LibrarySnapshot) {
         storedAccounts = Dictionary(uniqueKeysWithValues: snapshot.accounts.map { ($0.id, $0) })
+        for (id, watcher) in watchers where storedAccounts[id] == nil {
+            watcher.cancel()
+            watchers[id] = nil
+        }
         accounts = snapshot.accounts.map {
             Account(id: $0.id, name: $0.name, address: $0.address, provider: MailProvider(rawValue: $0.provider) ?? .imap,
                     paletteIndex: $0.paletteIndex, monogram: $0.monogram)
@@ -244,25 +250,25 @@ final class MailLibrary {
     }
 
     /// One pass for one account. Returns false when it should be retried.
-    private func sync(_ account: StoredAccount) async -> Bool {
+    /// `inboxOnly` is the fast path taken when the server announces new mail.
+    private func sync(_ account: StoredAccount, inboxOnly: Bool = false) async -> Bool {
         guard let store else { return false }
+        guard !running.contains(account.id) else {
+            // A pass is already running; check the inbox again right after it.
+            pendingInbox.insert(account.id)
+            return true
+        }
         running.insert(account.id)
-        defer { running.remove(account.id) }
-        status[account.id] = .syncing(nil)
+        defer {
+            running.remove(account.id)
+            if pendingInbox.remove(account.id) != nil { Task { _ = await sync(account, inboxOnly: true) } }
+        }
+        if !inboxOnly { status[account.id] = .syncing(nil) }
         do {
-            guard let secret = try credentials.secret(for: account.id) else {
-                status[account.id] = .signInFailed
-                return true
-            }
-            let accessToken = account.authMethod == "oauth2" ? try await freshAccessToken(account, secret: secret) : nil
-            let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
+            let client = try await signedInClient(account)
             do {
-                if let accessToken {
-                    try await client.login(username: account.username, accessToken: accessToken)
-                } else {
-                    try await client.login(username: account.username, password: secret)
-                }
-                try await MailSynchronizer.sync(accountId: account.id, store: store, server: client) { progress in
+                try await MailSynchronizer.sync(accountId: account.id, store: store, server: client, inboxOnly: inboxOnly) { progress in
+                    guard !inboxOnly else { return }
                     Task { @MainActor [weak self] in self?.status[account.id] = .syncing(progress) }
                 }
                 await client.logout()
@@ -271,6 +277,7 @@ final class MailLibrary {
                 throw error
             }
             status[account.id] = .upToDate(.now)
+            watch(account)
             return true
         } catch is CancellationError {
             status[account.id] = .idle
@@ -292,6 +299,57 @@ final class MailLibrary {
             isOnline = online
         }
     #endif
+
+    /// A connection signed in with the account's password or OAuth token.
+    private func signedInClient(_ account: StoredAccount) async throws -> IMAPClient {
+        guard let secret = try credentials.secret(for: account.id) else { throw TransportError.authenticationFailed("") }
+        let accessToken = account.authMethod == "oauth2" ? try await freshAccessToken(account, secret: secret) : nil
+        let client = try await IMAPClient.connect(host: account.imapHost, port: UInt16(account.imapPort))
+        do {
+            if let accessToken {
+                try await client.login(username: account.username, accessToken: accessToken)
+            } else {
+                try await client.login(username: account.username, password: secret)
+            }
+            return client
+        } catch {
+            await client.logout()
+            throw error
+        }
+    }
+
+    // MARK: Push
+
+    /// One connection per account waits in IDLE on the inbox; the server wakes it as soon as
+    /// mail arrives, and only the inbox is fetched. The periodic pass still covers other folders.
+    private func watch(_ account: StoredAccount) {
+        guard autoSync, watchers[account.id] == nil, let store else { return }
+        watchers[account.id] = Task { [weak self] in
+            var failures = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard self.isOnline, self.status[account.id] != .signInFailed,
+                    let inbox = try? store.mailboxes(accountId: account.id).first(where: { $0.role == .inbox })
+                else {
+                    try? await Task.sleep(for: .seconds(30))
+                    continue
+                }
+                do {
+                    let client = try await self.signedInClient(account)
+                    _ = try await client.examine(inbox.path)
+                    failures = 0
+                    // Servers drop idle clients after about 30 minutes; renew well before.
+                    while !Task.isCancelled {
+                        if try await client.idle(for: .seconds(9 * 60)) { _ = await self.sync(account, inboxOnly: true) }
+                    }
+                    await client.logout()
+                } catch {
+                    failures += 1
+                    try? await Task.sleep(for: .seconds(min(300, 5 << min(failures, 6))))
+                }
+            }
+        }
+    }
 
     /// The stored access token, refreshed first if it is about to expire.
     private func freshAccessToken(_ account: StoredAccount, secret: String) async throws -> String {
