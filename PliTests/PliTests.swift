@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import MailEngine
 import Testing
 
@@ -120,5 +121,16 @@ import Testing
         #expect(!model.showsWelcome)
         #expect(model.messages.count == DemoMailbox.messages(now: .now).count)
         #expect(model.library.messages.isEmpty)
+    }
+}
+
+@Suite struct OAuthSignInTests {
+    /// Regression: the system delivers the sign-in result off the main thread.
+    @Test func completionCanRunOffTheMainThread() async throws {
+        let url = try await withCheckedThrowingContinuation { continuation in
+            let completion = OAuthSignIn.completion(continuation)
+            DispatchQueue.global().async { completion(URL(string: "app:/cb?code=1&state=s"), nil) }
+        }
+        #expect(url.absoluteString == "app:/cb?code=1&state=s")
     }
 }
